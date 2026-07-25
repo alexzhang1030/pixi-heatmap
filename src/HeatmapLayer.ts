@@ -1,0 +1,768 @@
+import { Container, RenderTexture, Sprite, Texture } from "pixi.js"
+
+import type { DestroyOptions, Renderer, TextureSource } from "pixi.js"
+
+import { AdaptiveResolution } from "./adaptive"
+import { ColorizeFilter } from "./ColorizeFilter"
+import {
+  aggregatePoints,
+  createAggregationScratch,
+  estimateMaxIntensity,
+} from "./data/aggregate"
+import { PointStore } from "./data/point-store"
+import { createHeatmapWorker, WorkerAggregator } from "./data/worker/bridge"
+import { DecayPass } from "./decay"
+import { buildLutData, createGradientTexture, LUT_SIZE } from "./gradient"
+import { IntensityPass, INSTANCE_CHUNK_SIZE } from "./intensity/IntensityPass"
+import { resolveOptions } from "./types"
+import { ensureWebgpuPipelineFormats } from "./webgpu-pipeline-format"
+
+import type { AggregationScratch } from "./data/aggregate"
+import type {
+  HeatmapGradient,
+  HeatmapLayerOptions,
+  HeatmapPoint,
+  ResolvedHeatmapLayerOptions,
+} from "./types"
+
+type AccumulationFormat = "rgba16float" | "rgba8unorm"
+
+type ReleaseFn = () => void
+
+interface PendingResult {
+  data: Float32Array
+  count: number
+  append: boolean
+  /** store.count captured at submit time — the tail cursor this job covers. */
+  end: number
+  release: ReleaseFn | null
+}
+
+function detectAccumulationFormat(renderer: Renderer): AccumulationFormat {
+  const gl = (renderer as { gl?: unknown }).gl
+
+  if (gl !== undefined) {
+    const extensions = (renderer as {
+      context?: { extensions?: { colorBufferFloat?: unknown } }
+    }).context?.extensions
+
+    return extensions?.colorBufferFloat ? "rgba16float" : "rgba8unorm"
+  }
+
+  // rgba16float is renderable and blendable in core WebGPU.
+  return "rgba16float"
+}
+
+export class HeatmapLayer extends Container {
+  private _options: ResolvedHeatmapLayerOptions
+  private readonly _store = new PointStore()
+  private readonly _intensity: IntensityPass
+  private readonly _filter: ColorizeFilter
+  private readonly _sprite: Sprite
+  /**
+   * Single render-group for the frame's splat writes into the accumulation
+   * RT (full chunk splat + staged appends). Children are toggled, never
+   * re-parented, so multi-chunk frames cost one renderer.render() —
+   * per-call CPU overhead dominates on WebGPU. The decay pass is NOT in
+   * here: parenting its mesh breaks its draw on WebGPU (see gotchas.md).
+   */
+  private readonly _frame = new Container({ label: "heatmap-frame" })
+  private readonly _lutData = new Uint8ClampedArray(LUT_SIZE * 4)
+  private readonly _scratch: AggregationScratch = createAggregationScratch()
+  private _aggregator: WorkerAggregator | null = null
+  private _workerFailed = false
+  private _decayPass: DecayPass | null = null
+  private _adaptive: AdaptiveResolution | null = null
+
+  private _rt: RenderTexture | null = null
+  private _rtBack: RenderTexture | null = null
+  private _lutTexture: Texture
+  private _format: AccumulationFormat = "rgba16float"
+  private _resolutionScale = 1
+  private _zoom = 1
+  private _maxIntensity: number
+  private _aggOut = new Float32Array(0)
+  private _resourcesDestroyed = false
+
+  private _fullSplatNeeded = true
+  private _incrementalMin = -1
+  private _incrementalMax = -1
+  /**
+   * Aggregation results that have landed (worker callback or sync path) but
+   * not yet been applied. A queue, not a slot: the worker can deliver more
+   * than one result between frames, and a single-slot field silently drops
+   * every result but the last while their tails advance — permanent loss.
+   */
+  private _pendingResults: PendingResult[] = []
+  /** Append results drained this frame, waiting to be splatted in _render. */
+  private _pendingSplats: PendingResult[] = []
+  private _appendsSinceSync = false
+  /**
+   * Points below this index are covered by a landed aggregation result;
+   * append aggregation jobs always start here, never at the dirty-range
+   * start, so worker jobs dropped by the latest-wins queue are re-covered by
+   * the next submission instead of silently losing points. Advanced when a
+   * result lands (not when it is splatted) so a job sent while an earlier
+   * one is in flight starts where the earlier one ends instead of
+   * re-aggregating — and double-splatting — its tail.
+   */
+  private _aggTailStart = 0
+  /**
+   * Bumped every time the store is replaced wholesale (setPoints/clear).
+   * Worker results carrying an older epoch are stale — they describe a
+   * dataset that no longer exists — and must be dropped, never splatted.
+   */
+  private _epoch = 0
+  private _rtDirty = true
+  private _lastAutoMaxEstimate = 0
+  private _rendering = false
+  private _lastFrameTime = -1
+  private _attachedRenderer: Renderer | null = null
+  private readonly _prerenderListener: { prerender: () => void }
+
+  constructor(options: HeatmapLayerOptions) {
+    super()
+    this._options = resolveOptions(options)
+    this._maxIntensity =
+      typeof this._options.maxIntensity === "number"
+        ? this._options.maxIntensity
+        : 10
+
+    this._intensity = new IntensityPass()
+    this._intensity.root.renderable = false
+    this._intensity.stagingRoot.renderable = false
+    this._frame.addChild(this._intensity.root, this._intensity.stagingRoot)
+
+    this._lutTexture = createGradientTexture(
+      buildLutData(
+        this._options.gradient,
+        this._options.minOpacity,
+        this._lutData,
+      ),
+    )
+
+    this._filter = new ColorizeFilter({
+      lut: this._lutTexture,
+      intensity: Texture.WHITE,
+      max: this._maxIntensity,
+      mode: this._options.aggregationMode === "mean" ? 1 : 0,
+    })
+    this._sprite = new Sprite()
+    this._sprite.filters = [this._filter]
+    this.addChild(this._sprite)
+
+    if (this._options.resolution === "adaptive") {
+      this._adaptive = new AdaptiveResolution()
+    } else {
+      this._resolutionScale = this._options.resolution
+    }
+
+    this._syncRadius()
+    this._prerenderListener = {
+      prerender: () => {
+        if (this._rendering || !this._attachedRenderer || this.destroyed) return
+        this.update(this._attachedRenderer)
+      },
+    }
+  }
+
+  get radius(): number {
+    return this._options.radius
+  }
+
+  get zoom(): number {
+    return this._zoom
+  }
+
+  /** Resolution scale currently applied to the accumulation texture. */
+  get accumulationScale(): number {
+    return this._resolutionScale
+  }
+
+  /** Current accumulation resolution scale (1 = full layer size). */
+  get currentResolution(): number | null {
+    return this._resolutionScale
+  }
+
+  setPoints(points: HeatmapPoint[]): void {
+    this._store.setPoints(points)
+    this._resetAggregationSync()
+  }
+
+  addPoint(point: HeatmapPoint): void {
+    this._store.addPoint(point)
+  }
+
+  clear(): void {
+    this._store.clear()
+    this._resetAggregationSync()
+    this._fullSplatNeeded = true
+  }
+
+  /**
+   * Resets the append-aggregation cursor and drops any in-flight or queued
+   * aggregation results. Required whenever the store is replaced wholesale:
+   * `_aggTailStart` indexes into the *current* dataset, and a pending result
+   * aggregated from the previous one must never be splatted onto it.
+   */
+  private _resetAggregationSync(): void {
+    this._epoch++
+    this._releasePending()
+    this._aggTailStart = 0
+    this._appendsSinceSync = false
+  }
+
+  private _releasePending(): void {
+    for (const result of this._pendingResults) result.release?.()
+    for (const splat of this._pendingSplats) splat.release?.()
+    this._pendingResults = []
+    this._pendingSplats = []
+  }
+
+  /** Zoom-stable density: the effective radius scales with the zoom level. */
+  setZoom(zoom: number): void {
+    if (zoom === this._zoom) return
+
+    this._zoom = zoom
+    this._syncRadius()
+    this._fullSplatNeeded = true
+  }
+
+  setRadius(radius: number): void {
+    if (radius === this._options.radius) return
+
+    this._options.radius = radius
+    this._syncRadius()
+    this._fullSplatNeeded = true
+  }
+
+  setGradient(gradient: HeatmapGradient): void {
+    this._options.gradient = gradient
+    this._rebuildLut()
+  }
+
+  setMinOpacity(minOpacity: number): void {
+    this._options.minOpacity = minOpacity
+    this._rebuildLut()
+  }
+
+  setMaxIntensity(maxIntensity: number | "auto"): void {
+    this._options.maxIntensity = maxIntensity
+
+    if (maxIntensity !== "auto") {
+      this._applyMaxIntensity(maxIntensity)
+    }
+  }
+
+  resize(width: number, height: number): void {
+    if (width === this._options.width && height === this._options.height) return
+
+    this._options.width = width
+    this._options.height = height
+    this._resizeTargets()
+    this._fullSplatNeeded = true
+  }
+
+  /**
+   * Drives the accumulation pass. Dirty-gated: with static data and decay
+   * off, it costs nothing after the first splat. Call every frame from
+   * app.ticker, or once via attach(renderer) to hook the renderer's
+   * prerender runner automatically.
+   */
+  update(renderer: Renderer): void {
+    if (this._rendering || this.destroyed) return
+
+    this._rendering = true
+
+    try {
+      this._updateFrame(renderer)
+    } finally {
+      this._rendering = false
+    }
+  }
+
+  /** Hooks renderer.runners.prerender so update() runs every render. */
+  attach(renderer: Renderer): void {
+    if (this._attachedRenderer === renderer) return
+
+    this.detach()
+    this._attachedRenderer = renderer
+    renderer.runners.prerender.add(this._prerenderListener)
+  }
+
+  detach(): void {
+    if (!this._attachedRenderer) return
+
+    this._attachedRenderer.runners.prerender.remove(this._prerenderListener)
+    this._attachedRenderer = null
+  }
+
+  destroy(options?: DestroyOptions): void {
+    if (!this._resourcesDestroyed) {
+      this._resourcesDestroyed = true
+      this.detach()
+      this._releasePending()
+      this._aggregator?.dispose()
+      this._aggregator = null
+      this._intensity.destroy()
+      this._frame.destroy({ children: false })
+      this._decayPass?.destroy()
+      this._decayPass = null
+      this._rt?.destroy(true)
+      this._rtBack?.destroy(true)
+      this._rt = null
+      this._rtBack = null
+      this._lutTexture.destroy(true)
+      this._filter.destroy()
+    }
+
+    super.destroy(options)
+  }
+
+  private _updateFrame(renderer: Renderer): void {
+    const now = performance.now()
+    const frameMs = this._lastFrameTime < 0 ? 0 : now - this._lastFrameTime
+
+    this._lastFrameTime = now
+
+    if (this._adaptive && frameMs > 0) {
+      const scale = this._adaptive.update(frameMs)
+
+      if (scale !== this._resolutionScale) {
+        this._resolutionScale = scale
+        this._resizeTargets()
+        this._fullSplatNeeded = true
+      }
+    }
+
+    if (this._store.dirty) {
+      const dirtyMin = this._store.dirtyMin
+      const dirtyMax = this._store.dirtyMax
+
+      if (this._options.aggregation) {
+        // Pure tail appends aggregate among themselves and splat additively
+        // onto the existing field — a full clear+re-splat per batch would
+        // reset any decayed history and visibly flash. Jobs start at
+        // _aggTailStart (not dirtyMin) so points from jobs dropped by the
+        // worker's latest-wins queue are re-covered. Everything else
+        // re-aggregates the whole store.
+        const incremental =
+          this._store.appendOnly &&
+          !this._fullSplatNeeded &&
+          this._aggTailStart > 0
+
+        this._submitAggregation(incremental ? this._aggTailStart : 0, incremental)
+      } else {
+        this._intensity.write(
+          this._store.data,
+          this._store.count,
+          dirtyMin,
+          dirtyMax,
+        )
+        this._trackIncremental(dirtyMin, dirtyMax)
+        this._updateAutoMax()
+      }
+
+      this._store.clearDirty()
+    }
+
+    this._applyPendingResult()
+    this._render(renderer)
+  }
+
+  private _render(renderer: Renderer): void {
+    ensureWebgpuPipelineFormats(renderer)
+
+    if (!this._rt) {
+      this._initTargets(renderer)
+    }
+
+    // Full re-splat: draws the master chunk buffers and replaces the whole
+    // field, so it renders alone with clear:true. Skipping decay here is
+    // not a behavior change — the old code ran decay first and then
+    // cleared its output with this very render.
+    if (this._fullSplatNeeded) {
+      if (
+        this._options.aggregation &&
+        this._appendsSinceSync &&
+        this._store.count > 0
+      ) {
+        // Master chunk buffers no longer match the store (appends went
+        // straight onto the field) — re-aggregate everything first; the
+        // splat happens when the result lands.
+        this._submitAggregation(0, false)
+      } else {
+        this._fullSplatNeeded = false
+        this._incrementalMin = -1
+        this._incrementalMax = -1
+        this._setFrameChildren({ fullSplat: true })
+        renderer.render({
+          container: this._frame,
+          target: this._rt!,
+          clear: true,
+        })
+        this._rtDirty = false
+      }
+      // A full splat rewrites the whole field; anything staged below would
+      // either double-count or draw into a stale target, so the frame ends
+      // here. Queued append splats (only reachable via the aggregation
+      // branch above) land on a later frame.
+      if (!this._fullSplatNeeded) return
+    }
+
+    // Stage incremental work. Aggregation appends win over the raw dirty
+    // range; the two never co-occur in one frame.
+    let staged = 0
+
+    if (this._pendingSplats.length > 0) {
+      const splats = this._pendingSplats
+
+      this._pendingSplats = []
+
+      for (const splat of splats) {
+        for (
+          let start = 0;
+          start < splat.count;
+          start += INSTANCE_CHUNK_SIZE
+        ) {
+          this._intensity.stageRange(splat.data, start, splat.count - start)
+          staged++
+        }
+        splat.release?.()
+      }
+    } else if (this._incrementalMin >= 0) {
+      const min = this._incrementalMin
+      const max = this._incrementalMax
+
+      this._incrementalMin = -1
+      this._incrementalMax = -1
+
+      for (let start = min; start <= max; start += INSTANCE_CHUNK_SIZE) {
+        this._intensity.stageRange(this._store.data, start, max - start + 1)
+        staged++
+      }
+    }
+
+    const decay = this._options.decay > 0
+
+    if (!decay && staged === 0) return
+
+    let target = this._rt!
+
+    if (decay) {
+      const back = this._ensureDecayTargets()
+
+      this._decayPass!.set(
+        this._rt!,
+        back.source.width,
+        back.source.height,
+        // options.decay is the fraction LOST per frame; the shader
+        // multiplies by the retention factor.
+        1 - this._options.decay,
+      )
+      target = back
+
+      // The decay mesh renders standalone and stays unparented. Parenting
+      // it under _frame makes its draw silently no-op on WebGPU (the RT is
+      // then wiped by clear:true every frame and the trail dies); the same
+      // structure is fine on WebGL. See .agents/docs/gotchas.md.
+      renderer.render({
+        container: this._decayPass!.mesh,
+        target,
+        clear: true,
+      })
+    }
+
+    if (staged > 0) {
+      this._setFrameChildren({ staged: true })
+      renderer.render({ container: this._frame, target, clear: this._rtDirty })
+      this._rtDirty = false
+      this._intensity.commitStaging()
+    }
+
+    if (decay) {
+      // Ping-pong: the freshly written target becomes the displayed front.
+      this._rtBack = this._rt
+      this._rt = target
+      this._sprite.texture = target
+      this._filter.setIntensity(target)
+    }
+  }
+
+  /** Toggles the frame group's children; they are never re-parented. */
+  private _setFrameChildren(active: {
+    fullSplat?: boolean
+    staged?: boolean
+  }): void {
+    this._intensity.root.renderable = active.fullSplat === true
+    this._intensity.stagingRoot.renderable = active.staged === true
+  }
+
+  private _ensureDecayTargets(): RenderTexture {
+    if (!this._rtBack) {
+      this._rtBack = this._createTarget()
+    }
+
+    if (!this._decayPass) {
+      this._decayPass = new DecayPass()
+      // Deliberately NOT parented under _frame — see the comment in _render.
+    }
+
+    return this._rtBack
+  }
+
+  private _submitAggregation(start: number, append: boolean): void {
+    const { aggregationCellSize } = this._options
+
+    // Nothing new to aggregate (also guards a cursor left stale by paths
+    // that bypassed _resetAggregationSync).
+    if (this._store.count - start <= 0) return
+
+    if (
+      !this._aggregator &&
+      !this._workerFailed &&
+      this._options.worker !== false
+    ) {
+      const worker = createHeatmapWorker()
+
+      if (worker) {
+        this._aggregator = new WorkerAggregator(worker)
+      } else {
+        this._workerFailed = true
+      }
+    }
+
+    if (this._aggregator) {
+      // The factory runs at send time (a queued pending job may run several
+      // frames after submission): it reads the CURRENT tail cursor and
+      // copies the store slice, so the job is self-contained — immune to
+      // store buffer reallocation and to double-covering a tail that an
+      // in-flight job already aggregated.
+      const makeJob = () => {
+        const jobStart = append ? this._aggTailStart : 0
+        const count = this._store.count - jobStart
+
+        if (count <= 0) return null
+
+        return {
+          data: this._store.data.slice(jobStart * 3, (jobStart + count) * 3),
+          count,
+          cellSize: aggregationCellSize,
+          end: this._store.count,
+          epoch: this._epoch,
+        }
+      }
+
+      this._aggregator.submit(makeJob, (out, outCount, end, epoch) => {
+        if (epoch !== this._epoch) {
+          // Store was replaced while this job was in flight — the result
+          // describes a dataset that no longer exists. Return the buffer
+          // to the pool and drop it.
+          this._aggregator?.release(out.buffer as ArrayBuffer)
+
+          return
+        }
+
+        // Advance coverage at landing time: the next job to send starts
+        // here, so it neither loses nor re-aggregates this tail.
+        this._aggTailStart = Math.max(this._aggTailStart, end)
+        this._pendingResults.push({
+          data: out,
+          count: outCount,
+          append,
+          end,
+          release: () => this._aggregator?.release(out.buffer as ArrayBuffer),
+        })
+      })
+
+      return
+    }
+
+    const count = this._store.count - start
+
+    if (this._aggOut.length < count * 3) {
+      this._aggOut = new Float32Array(count * 3)
+    }
+
+    const outCount = aggregatePoints(
+      this._store.data.subarray(start * 3),
+      count,
+      aggregationCellSize,
+      this._aggOut,
+      this._scratch,
+    )
+
+    const end = this._store.count
+
+    this._aggTailStart = Math.max(this._aggTailStart, end)
+    this._pendingResults.push({
+      // Copy out of the shared scratch buffer: a second sync submit in the
+      // same frame (e.g. a full re-aggregation behind an append) would
+      // otherwise overwrite this result before it is drained.
+      data: this._aggOut.slice(0, outCount * 3),
+      count: outCount,
+      append,
+      end,
+      release: null,
+    })
+  }
+
+  private _applyPendingResult(): void {
+    if (this._pendingResults.length === 0) return
+
+    const results = this._pendingResults
+
+    this._pendingResults = []
+
+    for (const result of results) {
+      if (result.append) {
+        // Incremental: splat additively onto the current field in _render
+        // (which owns the renderer), then release the buffer there. The
+        // master chunk buffers intentionally stay stale — marked so the
+        // next full-splat trigger re-aggregates the whole store instead.
+        this._pendingSplats.push(result)
+        this._appendsSinceSync = true
+
+        // With decay the field is transient: freeze the domain to avoid
+        // pumping the colors of the whole field on every batch. Otherwise
+        // re-estimate over the full store, throttled off the hot path.
+        if (this._options.decay === 0) {
+          this._updateAutoMaxThrottled()
+        }
+
+        continue
+      }
+
+      // A full re-aggregation covers every append that landed before it
+      // (the worker is FIFO), so those queued append splats would be
+      // double-counted — drop them.
+      for (const splat of this._pendingSplats) splat.release?.()
+      this._pendingSplats = []
+
+      this._intensity.write(
+        result.data,
+        result.count,
+        0,
+        Math.max(0, result.count - 1),
+      )
+      this._appendsSinceSync = false
+      // Normalize against what is actually splatted: aggregation
+      // concentrates cell weights at centroids, so the aggregated peak sits
+      // above the raw one. Must run before release() returns the worker
+      // buffer to the pool.
+      this._updateAutoMax(result.data, result.count)
+      result.release?.()
+      this._fullSplatNeeded = true
+    }
+  }
+
+  private _updateAutoMaxThrottled(): void {
+    if (this._options.maxIntensity !== "auto") return
+
+    const now = performance.now()
+
+    if (now - this._lastAutoMaxEstimate < 250) return
+
+    this._lastAutoMaxEstimate = now
+    this._updateAutoMax()
+  }
+
+  private _trackIncremental(dirtyMin: number, dirtyMax: number): void {
+    if (this._incrementalMin < 0) {
+      this._incrementalMin = dirtyMin
+      this._incrementalMax = dirtyMax
+    } else {
+      this._incrementalMin = Math.min(this._incrementalMin, dirtyMin)
+      this._incrementalMax = Math.max(this._incrementalMax, dirtyMax)
+    }
+  }
+
+  private _updateAutoMax(
+    data: Float32Array = this._store.data,
+    count: number = this._store.count,
+  ): void {
+    if (this._options.maxIntensity !== "auto") return
+
+    this._applyMaxIntensity(
+      estimateMaxIntensity(data, count, this._intensity.radius, this._scratch),
+    )
+  }
+
+  private _applyMaxIntensity(value: number): void {
+    this._maxIntensity = Math.max(1e-6, value)
+
+    if (this._format === "rgba8unorm") {
+      // Unorm targets clamp at 1, so weights are pre-scaled and the filter
+      // normalizes against 1 instead.
+      this._intensity.weightScale = 1 / this._maxIntensity
+      this._filter.max = 1
+      this._fullSplatNeeded = true
+    } else {
+      this._filter.max = this._maxIntensity
+    }
+  }
+
+  private _syncRadius(): void {
+    this._intensity.radius = this._options.radius * this._zoom
+  }
+
+  private _rebuildLut(): void {
+    buildLutData(
+      this._options.gradient,
+      this._options.minOpacity,
+      this._lutData,
+    )
+    ;(this._filter.resources.uLut as TextureSource).update()
+  }
+
+  private _initTargets(renderer: Renderer): void {
+    this._format = detectAccumulationFormat(renderer)
+    this._rt = this._createTarget()
+    this._rtDirty = true
+    this._sprite.texture = this._rt
+    this._filter.setIntensity(this._rt)
+    this._sprite.width = this._options.width
+    this._sprite.height = this._options.height
+    this._intensity.root.scale.set(this._resolutionScale)
+    this._intensity.stagingRoot.scale.set(this._resolutionScale)
+
+    if (this._format === "rgba8unorm") {
+      this._applyMaxIntensity(this._maxIntensity)
+    }
+  }
+
+  private _resizeTargets(): void {
+    if (!this._rt) return
+
+    this._rt.destroy(true)
+    this._rt = this._createTarget()
+    this._rtDirty = true
+    this._sprite.texture = this._rt
+    this._filter.setIntensity(this._rt)
+    this._sprite.width = this._options.width
+    this._sprite.height = this._options.height
+    this._intensity.root.scale.set(this._resolutionScale)
+    this._intensity.stagingRoot.scale.set(this._resolutionScale)
+
+    if (this._rtBack) {
+      this._rtBack.destroy(true)
+      this._rtBack = null
+    }
+  }
+
+  private _createTarget(): RenderTexture {
+    return RenderTexture.create({
+      width: Math.max(
+        1,
+        Math.round(this._options.width * this._resolutionScale),
+      ),
+      height: Math.max(
+        1,
+        Math.round(this._options.height * this._resolutionScale),
+      ),
+      format: this._format,
+      alphaMode: "no-premultiply-alpha",
+      scaleMode: "linear",
+    })
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+docs/.nuxt/
+docs/.output/
+docs/node_modules/
+scripts/*.png
+.DS_Store

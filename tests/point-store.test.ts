@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest"
+
+import { PointStore } from "../src/data/point-store"
+
+describe("PointStore", () => {
+  it("stores points as interleaved triples with default weight 1", () => {
+    const store = new PointStore(4)
+
+    store.setPoints([
+      { x: 1, y: 2 },
+      { x: 3, y: 4, value: 5 },
+    ])
+
+    expect(store.count).toBe(2)
+    expect(Array.from(store.data.subarray(0, 6))).toEqual([1, 2, 1, 3, 4, 5])
+  })
+
+  it("tracks dirty ranges across setPoints and addPoint", () => {
+    const store = new PointStore(8)
+
+    expect(store.dirty).toBe(false)
+
+    store.setPoints([
+      { x: 0, y: 0 },
+      { x: 1, y: 1 },
+    ])
+    expect(store.dirty).toBe(true)
+    expect(store.dirtyMin).toBe(0)
+    expect(store.dirtyMax).toBe(1)
+
+    store.clearDirty()
+    expect(store.dirty).toBe(false)
+
+    store.addPoint({ x: 2, y: 2 })
+    expect(store.dirtyMin).toBe(2)
+    expect(store.dirtyMax).toBe(2)
+
+    store.addPoint({ x: 3, y: 3 })
+    expect(store.dirtyMin).toBe(2)
+    expect(store.dirtyMax).toBe(3)
+  })
+
+  it("grows capacity by doubling and preserves data", () => {
+    const store = new PointStore(2)
+
+    expect(store.capacity).toBe(2)
+
+    store.setPoints([
+      { x: 1, y: 1 },
+      { x: 2, y: 2 },
+      { x: 3, y: 3 },
+    ])
+
+    expect(store.capacity).toBe(4)
+    expect(store.count).toBe(3)
+
+    store.addPoint({ x: 4, y: 4 })
+    store.addPoint({ x: 5, y: 5 })
+    expect(store.capacity).toBe(8)
+    expect(store.count).toBe(5)
+    expect(store.data[4 * 3]).toBe(5)
+    expect(store.data[4 * 3 + 2]).toBe(1)
+  })
+
+  it("does not reallocate while within capacity", () => {
+    const store = new PointStore(16)
+
+    store.setPoints([{ x: 1, y: 1 }])
+
+    const data = store.data
+
+    store.setPoints([
+      { x: 2, y: 2 },
+      { x: 3, y: 3 },
+    ])
+    store.addPoint({ x: 4, y: 4 })
+
+    expect(store.data).toBe(data)
+  })
+
+  it("setRaw writes triples without allocation", () => {
+    const store = new PointStore(8)
+    const raw = new Float32Array([7, 8, 9, 10, 11, 12])
+
+    store.setRaw(raw, 2)
+
+    expect(store.count).toBe(2)
+    expect(Array.from(store.data.subarray(0, 6))).toEqual([7, 8, 9, 10, 11, 12])
+    expect(store.dirtyMin).toBe(0)
+    expect(store.dirtyMax).toBe(1)
+  })
+
+  it("appendOnly tracks whether the dirty epoch is pure tail appends", () => {
+    const store = new PointStore(8)
+
+    store.setPoints([
+      { x: 0, y: 0 },
+      { x: 1, y: 1 },
+    ])
+    expect(store.appendOnly).toBe(false)
+
+    // Appending on top of a setPoints epoch keeps the epoch non-append-only.
+    store.addPoint({ x: 2, y: 2 })
+    expect(store.appendOnly).toBe(false)
+
+    // A fresh epoch started by addPoint is append-only.
+    store.clearDirty()
+    store.addPoint({ x: 3, y: 3 })
+    expect(store.appendOnly).toBe(true)
+
+    store.addPoint({ x: 4, y: 4 })
+    expect(store.appendOnly).toBe(true)
+
+    // setPoints resets the flag.
+    store.clearDirty()
+    store.setPoints([{ x: 9, y: 9 }])
+    expect(store.appendOnly).toBe(false)
+
+    store.clear()
+    expect(store.appendOnly).toBe(false)
+  })
+
+  it("clear resets count and dirty state", () => {
+    const store = new PointStore(4)
+
+    store.setPoints([{ x: 1, y: 1 }])
+    store.clear()
+
+    expect(store.count).toBe(0)
+    expect(store.dirty).toBe(false)
+  })
+})

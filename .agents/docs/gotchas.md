@@ -1,0 +1,55 @@
+# Gotchas
+
+Traps already paid for, each with its why. Most are Pixi v8 / browser-GPU edge cases this library hits.
+
+## Multiple Pixi apps on one page: `app.destroy(true)` poisons the others
+
+Pixi 8's `renderer.destroy(true)` calls `GlobalResourceRegistry.release()`, which destroys the **globally shared** batch pool. Any other live `Application` on the page keeps `_batch` pointers into those destroyed batches and crashes on its next render (`Cannot read properties of null`). Always destroy with `app.destroy({ removeView: true }, { children: true })` — kills the renderer, skips the global pool release. (Cost: a pageerror every playground rebuild while the hero demo was alive.)
+
+## Pixi 8.19 WebGPU hardcodes pipeline color format to `bgra8unorm`
+
+`GpuStateSystem.getColorTargets` ignores the active render target's format and the pipeline cache key excludes it. Rendering into an `rgba16float` RT produces invalid command buffers that Dawn **silently drops** — no console error, just nothing rendered. Fixed per-renderer-instance in `src/webgpu-pipeline-format.ts` (`ensureWebgpuPipelineFormats`): the adaptor records the active target format, `getColorTargets` uses it, cache nests per format. If Pixi fixes this upstream, the shim can go.
+
+## WebGPU vertex attribute offsets cap at 2048 bytes
+
+`maxVertexBufferArrayStride` limits attribute `offset` — so 512-instance chunks expressed as byte offsets into one master buffer (6144, 12288, …) fail pipeline creation on WebGPU while WebGL tolerates it. Each chunk must own its own 512-instance vertex buffer with offsets 0/8 only (`src/intensity/IntensityPass.ts`).
+
+## Headless-Chrome GPU readback lies
+
+- `extract.pixels` on an `rgba16float` RT or a WebGPU canvas returns all zeros (compositor/readback paths), even when the render is correct. Verify output via `extract.base64` → decode through an `Image` + 2d canvas instead.
+- Screenshots of GPU canvases in headless Chrome can be blank with `preserveDrawingBuffer: false` — same reason. Never conclude "renders nothing" from a blank screenshot alone.
+
+## `decay` option is the fraction LOST per frame, not the retention factor
+
+`options.decay = 0.02` means "remove 2% per frame" — the decay shader must multiply by `1 - decay`. Passing `decay` straight through as the multiplier wipes the field to ~2% every frame and looks exactly like random flickering. The semantic lives in `src/types.ts`; `HeatmapLayer._runDecay` does the inversion.
+
+## A Mesh passed as the root of `renderer.render()` loses its blend mode
+
+Pixi v8 consumes `blendMode` from a render group's **children**, not from the root node you hand to `renderer.render({ container })`. Our incremental splats rendered the staging mesh directly as root → every render ran with blending **off** (replace semantics) instead of `"add"`, so each batch overwrote the previous one inside its own footprint: G (flat weight) stayed ≥ 1 and looked fine, R (`k²·w`) collapsed to the latest batch — the "flickering mouse trail". Fixed by wrapping the staging mesh in a container (`IntensityPass.stagingRoot`). Tell-tale signature: instancing accumulates within one draw call but separate `renderer.render` calls into the same RT don't. Diagnose by reading raw RT floats (bind the GL framebuffer from `renderer.renderTarget.getGpuRenderTarget(...)` and `readPixels` with `RGBA/FLOAT`; `extract.pixels` can't read half-float). (Cost: a full day of false leads — decay, workers, half-float blending — before the A/B isolation.)
+
+## A parented Mesh rendered directly (or via its parent) can no-op on WebGPU
+
+The decay pass once became a child of a shared "frame" container (to fuse the frame into one `renderer.render()`). On WebGPU its draw then silently did nothing — while `clear: true` still wiped the ping-pong target every frame, so the trail collapsed to the latest splat. The same structure renders fine on WebGL, and the same mesh unparented works on both. Lesson: keep render roots stable and unparented; per-frame `renderer.render()` targets must own their containers. (Found by bisect: fused decay+staging, decay-as-child, decay-as-root-but-parented all failed on WebGPU only; unparenting restored the comet trail. Root cause inside pixi's render-group/transform path was not further isolated — the structural rule is what we rely on.)
+
+## Latest-wins worker queues: results must pair with their own job
+
+`WorkerAggregator` once kept a single `_onDone` slot overwritten by each submit; an in-flight job's result was then delivered to the *latest* submitter's callback, whose captured `end` advanced the layer's tail cursor past points never aggregated — permanent silent loss. Callbacks now travel with the in-flight job (`src/data/worker/bridge.ts`). Related traps in the same flow:
+
+- Never hand the worker a **live view** into the store buffer: a pending job that copies at run time reads stale data once the store reallocates. Jobs are built self-contained (sliced copy) by a factory evaluated at *send* time.
+- Pending results between frames need a **queue**, not a slot: a fast worker delivers several results per frame gap, and a slot drops all but the last while the cursor advances.
+- Advance the coverage cursor at *landing* time; jobs sent while an earlier one is in flight then start where it ends instead of double-covering its tail.
+- The sync fallback path must copy out of its shared scratch buffer before queueing — a second submit in the same frame would overwrite the first result.
+
+## Measuring "flicker": separate the driver from the library
+
+Three measurement artifacts cost real time during the trail-flicker hunt: the playground demo itself cleared the field every 600 frames (a built-in blink that poisoned every metric); whole-canvas brightness of a decaying trail oscillates with the driver period (125 Hz interval vs 120 fps rAF beat, plus decay geometry) — it is not library flicker; and 8-bit canvas alpha quantizes small per-frame changes into apparent pulsing. Verify accumulation numerically at the RT, not by eyeballing canvas brightness.
+
+## Auto max-intensity must use the splat kernel, not raw weights
+
+`estimateMaxIntensity` summing raw weights over radius-sized neighborhoods overestimates the true peak ~3–4× (the kernel `K(t)=max(0,1-t²)²` weights neighbors down). Normalized against that, everything but the hottest cell cores falls under the LUT alpha threshold → the heatmap renders as a mosaic of grid cells. The estimator must kernel-weight neighbors exactly like the GPU splat does (`src/data/aggregate.ts`).
+
+## Toolchain traps
+
+- pnpm 11: `onlyBuiltDependencies` was replaced by `allowBuilds` (map form) in `pnpm-workspace.yaml`; the old key is silently ignored and every `pnpm run` dies in the pre-run deps check with `ERR_PNPM_IGNORED_BUILDS`.
+- tsdown + TypeScript 7: default dts generation calls the tsc programmatic API, which TS 7 doesn't have → `dts: { oxc: true }` required.
+- oxfmt rewrites type syntax (`(() => void) | null` → `() => void | null`, collapses `;` in inline object types) — use named type aliases in positions it mangles.

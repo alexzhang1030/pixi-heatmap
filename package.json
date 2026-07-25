@@ -1,0 +1,42 @@
+{
+  "name": "pixi-heatmap",
+  "version": "0.1.0",
+  "description": "Blended GPU heatmap layer for PixiJS v8 (WebGL + WebGPU)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./worker": {
+      "types": "./dist/worker/heatmap-worker.d.mts",
+      "import": "./dist/worker/heatmap-worker.mjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint",
+    "format": "oxfmt --write .",
+    "test": "vitest run",
+    "docs:dev": "pnpm --filter pixi-heatmap-docs dev",
+    "docs:build": "pnpm --filter pixi-heatmap-docs build"
+  },
+  "peerDependencies": {
+    "pixi.js": "^8.0.0"
+  },
+  "devDependencies": {
+    "oxfmt": "^0.1.0",
+    "oxlint": "^1.0.0",
+    "pixi.js": "^8.0.0",
+    "puppeteer-core": "^25.3.0",
+    "tsdown": "^0.21.0",
+    "typescript": "^7.0.0",
+    "vitest": "^3.0.0"
+  },
+  "license": "MIT"
+}

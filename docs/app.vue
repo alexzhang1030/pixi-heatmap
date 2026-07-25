@@ -1,0 +1,225 @@
+<script setup lang="ts">
+const installCode = `npm i pixi-heatmap pixi.js`
+
+const minimalCode = `import { Application } from 'pixi.js'
+import { HeatmapLayer } from 'pixi-heatmap'
+
+const app = new Application()
+await app.init({ background: '#0b0e14', resizeTo: window })
+document.body.appendChild(app.canvas)
+
+const heatmap = new HeatmapLayer({
+  width: app.screen.width,
+  height: app.screen.height,
+  radius: 40,
+})
+
+heatmap.setPoints([
+  { x: 120, y: 80, value: 1 },
+  { x: 300, y: 200, value: 0.6 },
+  // ... up to 500k points
+])
+
+app.stage.addChild(heatmap)
+app.ticker.add(() => heatmap.update(app.renderer))`
+
+const optionsCode = `const heatmap = new HeatmapLayer({
+  width: 800,
+  height: 600,
+  radius: 25,                   // kernel radius in px
+  gradient: {                   // color ramp stops
+    0: '#2b83ba',
+    0.5: '#abdda4',
+    1: '#d7191c',
+  },
+  maxIntensity: 'auto',         // or a fixed number
+  resolution: 'adaptive',       // or 0.5 / 1 for a fixed scale
+  aggregation: true,            // pre-aggregate nearby points
+  aggregationMode: 'sum',       // or 'mean'
+  worker: 'auto',               // offload aggregation to a worker
+  decay: 0,                     // > 0 fades old heat over time
+  minOpacity: 0,                // floor for faint areas
+})`
+
+const dynamicCode = `const heatmap = new HeatmapLayer({
+  width: app.screen.width,
+  height: app.screen.height,
+  decay: 0.04, // heat fades — perfect for trails
+})
+
+let cursor = { x: 0, y: 0 }
+app.stage.eventMode = 'static'
+app.stage.on('pointermove', (e) => {
+  cursor = e.global
+})
+
+app.ticker.add(() => {
+  heatmap.addPoint({ x: cursor.x, y: cursor.y, value: 1 })
+  heatmap.update(app.renderer) // dirty-gated: cheap when nothing changed
+})`
+</script>
+
+<template>
+  <div class="min-h-screen">
+    <!-- header -->
+    <header class="border-b border-neutral-200 dark:border-neutral-800">
+      <div class="mx-auto flex h-14 max-w-3xl items-center gap-3 px-6">
+        <span class="font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">pixi-heatmap</span>
+        <span class="rounded-full border border-neutral-200 px-2 py-0.5 font-mono text-[11px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+          v0.1.0
+        </span>
+        <nav class="ml-auto flex items-center gap-1 text-sm text-neutral-500 dark:text-neutral-400">
+          <a href="#usage" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Usage</a>
+          <a href="#playground" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Playground</a>
+          <a href="#api" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
+          <a
+            href="https://github.com/hyfdev/pixi-heatmap"
+            target="_blank"
+            rel="noopener"
+            class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          >GitHub</a>
+          <ThemeToggle />
+        </nav>
+      </div>
+    </header>
+
+    <main class="mx-auto max-w-3xl px-6 pb-24">
+      <!-- hero -->
+      <section class="pt-16 pb-12 sm:pt-24">
+        <h1 class="text-3xl font-semibold tracking-tight text-neutral-900 sm:text-4xl dark:text-neutral-50">
+          pixi-heatmap
+        </h1>
+        <p class="mt-3 text-lg leading-relaxed text-neutral-500 dark:text-neutral-400">
+          Blended GPU heatmaps for PixiJS v8 — 500k points at 60fps, WebGL + WebGPU.
+        </p>
+        <div class="mt-8">
+          <ClientOnly>
+            <HeroDemo />
+          </ClientOnly>
+        </div>
+      </section>
+
+      <!-- installation -->
+      <section id="installation" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Installation</h2>
+        <div class="mt-4">
+          <CodeBlock :code="installCode" lang="bash" />
+        </div>
+      </section>
+
+      <!-- usage -->
+      <section id="usage" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Usage</h2>
+        <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Create a <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">HeatmapLayer</code>,
+          feed it points, add it to the stage, and call
+          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">update(renderer)</code>
+          every frame — it's dirty-gated, so unchanged frames cost nothing.
+        </p>
+        <div class="mt-4">
+          <CodeBlock :code="minimalCode" lang="ts" />
+        </div>
+
+        <h3 class="mt-10 text-base font-semibold text-neutral-900 dark:text-neutral-100">Options</h3>
+        <p class="mt-2 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Everything is optional except <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">width</code> and
+          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">height</code>.
+        </p>
+        <div class="mt-4">
+          <CodeBlock :code="optionsCode" lang="ts" />
+        </div>
+
+        <h3 class="mt-10 text-base font-semibold text-neutral-900 dark:text-neutral-100">Dynamic updates</h3>
+        <p class="mt-2 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Stream points in over time — with <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">decay</code>
+          the heat fades, which is ideal for cursor trails and live data.
+        </p>
+        <div class="mt-4">
+          <CodeBlock :code="dynamicCode" lang="ts" />
+        </div>
+      </section>
+
+      <!-- playground -->
+      <section id="playground" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Playground</h2>
+        <p class="mt-3 mb-4 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Benchmark the live build: switch renderer backends, scale the dataset from 1k to 500k points,
+          and toggle the worker, aggregation, and adaptive-resolution pipeline stages.
+        </p>
+        <ClientOnly>
+          <PlaygroundDemo />
+        </ClientOnly>
+      </section>
+
+      <!-- api reference -->
+      <section id="api" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">API Reference</h2>
+
+        <h3 class="mt-8 font-mono text-sm font-semibold text-neutral-900 dark:text-neutral-100">HeatmapLayerOptions</h3>
+        <div class="mt-2 divide-y divide-neutral-100 dark:divide-neutral-800/70">
+          <ApiEntry name="width" type="number">Width of the heatmap in pixels. Required.</ApiEntry>
+          <ApiEntry name="height" type="number">Height of the heatmap in pixels. Required.</ApiEntry>
+          <ApiEntry name="radius" type="number" default-value="25">Kernel radius of each point, in pixels.</ApiEntry>
+          <ApiEntry name="gradient" type="Record<number, string>" default-value="blue → red ramp">
+            Color ramp stops as offset → color, from 0 (cold) to 1 (hot).
+          </ApiEntry>
+          <ApiEntry name="maxIntensity" type="number | 'auto'" default-value="'auto'">
+            Intensity mapped to the top of the ramp; <code class="font-mono text-[13px]">'auto'</code> fits it to the data.
+          </ApiEntry>
+          <ApiEntry name="resolution" type="number | 'adaptive'" default-value="'adaptive'">
+            Accumulation buffer scale; <code class="font-mono text-[13px]">'adaptive'</code> lowers it under load to hold frame rate.
+          </ApiEntry>
+          <ApiEntry name="aggregation" type="boolean" default-value="true">
+            Pre-aggregate nearby points before rasterization.
+          </ApiEntry>
+          <ApiEntry name="worker" type="boolean | 'auto'" default-value="'auto'">
+            Offload aggregation to a Web Worker; <code class="font-mono text-[13px]">'auto'</code> enables it for large datasets.
+          </ApiEntry>
+          <ApiEntry name="decay" type="number" default-value="0">
+            Per-frame heat decay; values above 0 fade old heat over time.
+          </ApiEntry>
+          <ApiEntry name="aggregationMode" type="'sum' | 'mean'" default-value="'sum'">
+            How overlapping point values combine.
+          </ApiEntry>
+          <ApiEntry name="minOpacity" type="number" default-value="0">
+            Opacity floor for faint areas, so sparse data stays visible.
+          </ApiEntry>
+        </div>
+
+        <h3 class="mt-10 font-mono text-sm font-semibold text-neutral-900 dark:text-neutral-100">Methods</h3>
+        <div class="mt-2 divide-y divide-neutral-100 dark:divide-neutral-800/70">
+          <ApiEntry name="setPoints(points)" type="(points: HeatmapPoint[]) => void">
+            Replace the dataset; each point is <code class="font-mono text-[13px]">{ x, y, value? }</code>.
+          </ApiEntry>
+          <ApiEntry name="addPoint(point)" type="(point: HeatmapPoint) => void">
+            Append a single point without replacing the dataset.
+          </ApiEntry>
+          <ApiEntry name="clear()" type="() => void">Remove all points.</ApiEntry>
+          <ApiEntry name="setZoom(zoom)" type="(zoom: number) => void">
+            Adjust kernel scaling for the current zoom level.
+          </ApiEntry>
+          <ApiEntry name="resize(width, height)" type="(width: number, height: number) => void">
+            Resize the accumulation buffers.
+          </ApiEntry>
+          <ApiEntry name="update(renderer)" type="(renderer: Renderer) => void">
+            Flush pending changes to the GPU; dirty-gated, call every frame.
+          </ApiEntry>
+          <ApiEntry name="destroy()" type="() => void">Release all GPU resources.</ApiEntry>
+        </div>
+      </section>
+
+      <!-- credits -->
+      <section class="border-t border-neutral-200 py-8 dark:border-neutral-800">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Credits</h2>
+        <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Built on <a href="https://pixijs.com" target="_blank" rel="noopener" class="underline decoration-neutral-300 underline-offset-2 hover:text-neutral-900 dark:decoration-neutral-600 dark:hover:text-neutral-100">PixiJS</a>.
+          The accumulation-and-ramp pipeline borrows techniques from the
+          <a href="https://github.com/mapbox/mapbox-gl-js" target="_blank" rel="noopener" class="underline decoration-neutral-300 underline-offset-2 hover:text-neutral-900 dark:decoration-neutral-600 dark:hover:text-neutral-100">mapbox-gl</a>
+          and
+          <a href="https://github.com/visgl/deck.gl" target="_blank" rel="noopener" class="underline decoration-neutral-300 underline-offset-2 hover:text-neutral-900 dark:decoration-neutral-600 dark:hover:text-neutral-100">deck.gl</a>
+          heatmap layers.
+        </p>
+      </section>
+    </main>
+  </div>
+</template>

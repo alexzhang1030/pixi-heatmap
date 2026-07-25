@@ -1,0 +1,30 @@
+# Architecture
+
+Two layers, one code path for both GPU backends.
+
+```
+data layer (optionally in a Worker)     GPU layer (main thread, Pixi v8)
+┌──────────────────┐                  ┌────────────────────────────────────┐
+│ PointStore        │  dirty ranges  │ IntensityPass                       │
+│  Float32Array     │────────────────▶│  instanced quads (512/chunk)        │
+│ GridAggregator    │  transferable   │  compact quadratic kernel in FS,    │
+│  spatial hash +   │  double-buffer  │  blendMode 'add'                    │
+│  weighted centroid│                 │  → RenderTexture rgba16float        │
+└──────────────────┘                  │  (adaptive resolution 0.25–1.0×)    │
+                                      │  R = density, A = count             │
+                                      │ DecayPass (optional multiply)       │
+                                      │ ColorizeFilter (LUT 256×1,          │
+                                      │  alpha-fade threshold, uMax)        │
+                                      │ AdaptiveController (rAF EMA loop)   │
+                                      └────────────────────────────────────┘
+```
+
+Boundary rationale:
+
+- **Data/GPU split at the buffer boundary** — the only thing crossing is typed-array ranges. That is what makes the Worker optional rather than architectural: the same pure aggregation module runs on either side.
+- **GL stays on the main thread; Workers only prepare data** — Safari's worker-WebGL support is unreliable (2D-only OffscreenCanvas in 16.4), and Pixi's WebWorkerAdapter can't save us there.
+- **Two render passes, not N** — splat accumulation into a half-float RT, then one LUT colorize. Every production heatmap (mapbox-gl, deck.gl) converged on this; fill rate is the only scarce resource, so the accumulation RT is adaptive-resolution (0.25–1.0×) with bilinear upscale.
+- **Instanced quads chunked at 512 instances** — iOS ≤16 silently renders nothing above 507 instances (three.js #32597); chunking costs nothing (same-pipeline draw calls are cheap) and dodges the bug class.
+- **Normalization is manual-first (`maxIntensity`)** — deck.gl's auto max-reduction costs 50–100 ms at 2048²; ours is debounced and off the hot path.
+
+Deep research backing these choices lives in the session plan (mapbox/deck.gl/kepler.gl internals, TBDR fill-rate analysis, float-format support matrices from web3dsurvey).

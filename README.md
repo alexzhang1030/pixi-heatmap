@@ -1,0 +1,116 @@
+# pixi-heatmap
+
+Blended GPU heatmaps for **PixiJS v8** — smooth KDE-style density fields (not heat blocks), **500k points at 120 fps**, on **WebGL and WebGPU** with a single code path.
+
+```
+npm i pixi-heatmap pixi.js
+```
+
+## Why
+
+- **Two render passes, nothing else.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, A = count), then colorized through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
+- **Fill-rate frugal.** Compact quadratic kernel (quads carry zero wasted area), adaptive-resolution accumulation (1.0× → 0.25× with bilinear upscale), driven by a frame-time EMA feedback loop with hysteresis.
+- **CPU-frugal.** Zero steady-state allocations, dirty-range `bufferSubData` uploads, optional Web Worker aggregation (transferable double-buffering; near-lossless grid binning cuts instance counts 10–100× on dense data).
+- **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float` ~99.9%, core in WebGPU) with an `rgba8unorm` fallback. No point sprites, no readbacks, no 32-bit float blending.
+- **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instancing is chunked at 512 instances/draw to dodge old-iOS driver bugs.
+
+## Quick start
+
+```ts
+import { Application } from 'pixi.js';
+import { HeatmapLayer } from 'pixi-heatmap';
+
+const app = new Application();
+await app.init({ background: '#0b0e14', resizeTo: window });
+document.body.appendChild(app.canvas);
+
+const heatmap = new HeatmapLayer({
+  width: app.screen.width,
+  height: app.screen.height,
+  radius: 40,
+});
+
+heatmap.setPoints([
+  { x: 120, y: 80, value: 1 },
+  { x: 300, y: 200, value: 0.6 },
+  // ... up to 500k+ points
+]);
+
+app.stage.addChild(heatmap);
+app.ticker.add(() => heatmap.update(app.renderer)); // dirty-gated: cheap when nothing changed
+```
+
+Dynamic data (cursor trails, live streams):
+
+```ts
+const heatmap = new HeatmapLayer({
+  width: 800,
+  height: 600,
+  radius: 25,
+  decay: 0.04, // heat fades over time — perfect for trails
+});
+
+app.ticker.add(() => {
+  heatmap.addPoint({ x: cursor.x, y: cursor.y, value: 1 });
+  heatmap.update(app.renderer);
+});
+```
+
+## API
+
+### `new HeatmapLayer(options)`
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `width`, `height` | `number` | — | Layer size in pixels. **Required.** |
+| `radius` | `number` | `25` | Kernel radius in px. |
+| `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
+| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` = CPU kernel-weighted peak estimate (no GPU readback). |
+| `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
+| `aggregation` | `boolean` | `true` | Grid-bin nearby points before splatting (visually lossless when bin ≪ radius). |
+| `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
+| `aggregationMode` | `'sum' \| 'mean'` | `'sum'` | Mean divides density by per-pixel count (free — count rides the alpha channel). |
+| `worker` | `boolean \| 'auto'` | `'auto'` | Offload aggregation to a Web Worker; falls back to inline. |
+| `decay` | `number` | `0` | Per-frame fade factor for streaming/trails (0 = off, no ping-pong RT allocated). |
+| `minOpacity` | `number` | `0` | Alpha floor for faint areas. |
+
+### Methods
+
+`setPoints(points)` · `addPoint(point)` · `clear()` · `setZoom(zoom)` (zoom-stable density) · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
+
+Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1).
+
+## Performance
+
+Measured in the docs playground (M-series MacBook, 1080p-ish canvas, 500k points, aggregation + worker on): **120 fps (display-capped), ≤ 0.5 ms main-thread update per frame**, identical behavior on WebGL and WebGPU.
+
+Steady-state memory: one adaptive-resolution `rgba16float` RT (~16 MB at 0.5× 1080p, ~4 MB at 0.25×), 12 B/point instance buffer, 1 KB LUT. The decay ping-pong RT is allocated only when `decay > 0`.
+
+## Docs & playground
+
+The `docs/` workspace is a Nuxt 4.5 SPA (SPA mode + Nuxt 5 compatibility flags) with live demos and a benchmark playground (backend toggle, 1k–500k points, worker/aggregation/adaptive switches, FPS readout):
+
+```
+pnpm install
+pnpm build       # build the library
+pnpm docs:dev    # http://localhost:3000
+```
+
+## Development
+
+```
+pnpm build        # tsdown (ESM + oxc-based d.ts)
+pnpm typecheck    # tsc --noEmit (TypeScript 7, native)
+pnpm lint         # oxlint
+pnpm test         # vitest — data layer, gradient, aggregation, adaptive controller
+node scripts/verify-heatmap.mjs   # headless-Chrome e2e: both backends, pixel readback
+node scripts/stress-heatmap.mjs   # 500k-point + trail-mode stress, saves screenshots
+```
+
+## Credits
+
+Built on [PixiJS](https://pixijs.com/). Pipeline design informed by the heatmap implementations of [mapbox-gl](https://www.mapbox.com/blog/introducing-heatmaps-in-mapbox-gl-js) and [deck.gl](https://deck.gl/docs/api-reference/aggregation-layers/heatmap-layer), and by [pyalot/webgl-heatmap](https://github.com/pyalot/webgl-heatmap).
+
+## License
+
+MIT
