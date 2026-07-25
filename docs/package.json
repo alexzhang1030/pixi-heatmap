@@ -10,16 +10,19 @@
     "postinstall": "nuxt prepare"
   },
   "dependencies": {
+    "@shikijs/twoslash": "^4.3.1",
     "nuxt": "^4.5.0",
     "pixi-heatmap": "workspace:*",
     "pixi-viewport": "6.0.3",
     "pixi.js": "^8.0.0",
+    "shiki": "^4.3.1",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
     "@nuxtjs/color-mode": "^3.5.2",
     "@tailwindcss/vite": "^4.1.4",
-    "tailwindcss": "^4.1.4"
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.9.3"
   }
 }

@@ -23,7 +23,9 @@ heatmap.setPoints([
 app.stage.addChild(heatmap)
 app.ticker.add(() => heatmap.update(app.renderer))`
 
-const optionsCode = `const heatmap = new HeatmapLayer({
+const optionsCode = `import { HeatmapLayer } from 'pixi-heatmap'
+// ---cut---
+const heatmap = new HeatmapLayer({
   width: 800,
   height: 600,
   radius: 25,                   // kernel radius in px
@@ -41,16 +43,21 @@ const optionsCode = `const heatmap = new HeatmapLayer({
   minOpacity: 0,                // floor for faint areas
 })`
 
-const dynamicCode = `const heatmap = new HeatmapLayer({
+const dynamicCode = `import { Application } from 'pixi.js'
+import { HeatmapLayer } from 'pixi-heatmap'
+
+declare const app: Application
+// ---cut---
+const heatmap = new HeatmapLayer({
   width: app.screen.width,
   height: app.screen.height,
   decay: 0.04, // heat fades — perfect for trails
 })
 
 let cursor = { x: 0, y: 0 }
-app.stage.eventMode = 'static'
-app.stage.on('pointermove', (e) => {
-  cursor = e.global
+app.canvas.addEventListener('pointermove', (e) => {
+  const rect = app.canvas.getBoundingClientRect()
+  cursor = { x: e.clientX - rect.left, y: e.clientY - rect.top }
 })
 
 app.ticker.add(() => {
@@ -58,7 +65,13 @@ app.ticker.add(() => {
   heatmap.update(app.renderer) // dirty-gated: cheap when nothing changed
 })`
 
-const viewportCode = `import { Viewport } from 'pixi-viewport'
+const viewportCode = `import { Application } from 'pixi.js'
+import { HeatmapLayer } from 'pixi-heatmap'
+
+declare const app: Application
+declare const worldPoints: { x: number; y: number; value?: number }[]
+// ---cut---
+import { Viewport } from 'pixi-viewport'
 
 const viewport = new Viewport({
   screenWidth: app.screen.width,
@@ -139,7 +152,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           every frame — it's dirty-gated, so unchanged frames cost nothing.
         </p>
         <div class="mt-4">
-          <CodeBlock :code="minimalCode" lang="ts" />
+          <CodeBlock :code="minimalCode" lang="ts" twoslash />
         </div>
 
         <h3 class="mt-10 text-base font-semibold text-neutral-900 dark:text-neutral-100">Options</h3>
@@ -148,7 +161,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">height</code>.
         </p>
         <div class="mt-4">
-          <CodeBlock :code="optionsCode" lang="ts" />
+          <CodeBlock :code="optionsCode" lang="ts" twoslash />
         </div>
 
         <h3 class="mt-10 text-base font-semibold text-neutral-900 dark:text-neutral-100">Dynamic updates</h3>
@@ -157,7 +170,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           the heat fades, which is ideal for cursor trails and live data.
         </p>
         <div class="mt-4">
-          <CodeBlock :code="dynamicCode" lang="ts" />
+          <CodeBlock :code="dynamicCode" lang="ts" twoslash />
         </div>
       </section>
 
@@ -190,7 +203,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           </ClientOnly>
         </div>
         <div class="mt-4">
-          <CodeBlock :code="viewportCode" lang="ts" />
+          <CodeBlock :code="viewportCode" lang="ts" twoslash />
         </div>
       </section>
 

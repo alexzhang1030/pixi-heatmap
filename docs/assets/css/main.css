@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import '@shikijs/twoslash/style-rich.css';
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -25,4 +26,24 @@ body {
 
 ::selection {
   @apply bg-neutral-200 dark:bg-neutral-700;
+}
+
+/* shiki + twoslash */
+.code-block .shiki {
+  @apply p-4 text-[13px] leading-relaxed;
+}
+
+/* dual-theme: swap to the dark palette when .dark is on <html> */
+.dark .shiki,
+.dark .shiki span {
+  color: var(--shiki-dark) !important;
+  background-color: var(--shiki-dark-bg) !important;
+  font-style: var(--shiki-dark-font-style) !important;
+  font-weight: var(--shiki-dark-font-weight) !important;
+  text-decoration: var(--shiki-dark-text-decoration) !important;
+}
+
+/* twoslash popups over the code block */
+.twoslash-popup-container {
+  @apply z-50;
 }
