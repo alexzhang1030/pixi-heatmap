@@ -28,3 +28,9 @@ Boundary rationale:
 - **Normalization is manual-first (`maxIntensity`)** — deck.gl's auto max-reduction costs 50–100 ms at 2048²; ours is debounced and off the hot path.
 
 Deep research backing these choices lives in the session plan (mapbox/deck.gl/kepler.gl internals, TBDR fill-rate analysis, float-format support matrices from web3dsurvey).
+
+## Zoom semantics: screen-stable density
+
+`zoom` means **the display scale the layer is shown at**, and the effective kernel radius is `radius / zoom` — blobs keep a constant on-screen size at any zoom (the deck.gl `radiusPixels` model), which is what makes geographic-style data readable while zooming. The alternative (`radius * zoom`, web-map "zoom level" semantics where the data is re-projected but the layer stays screen-sized) double-scales when the layer itself is transformed: local radius × scale² on screen.
+
+By default the layer auto-tracks its `worldTransform` scale every `update()` (column length `sqrt(a²+b²)` — rotation-invariant, so viewport rotation is free) and re-splats on >0.1% relative change. That is what makes pixi-viewport zero-configuration: pan and rotation need nothing, zoom follows automatically. `setZoom()` pins the value and disables tracking; `resumeAutoZoom()` re-enables it. Re-splat on zoom change is inherent to screen stability — every screen-stable heatmap pays it.

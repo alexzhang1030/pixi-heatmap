@@ -57,6 +57,27 @@ app.ticker.add(() => {
   heatmap.addPoint({ x: cursor.x, y: cursor.y, value: 1 })
   heatmap.update(app.renderer) // dirty-gated: cheap when nothing changed
 })`
+
+const viewportCode = `import { Viewport } from 'pixi-viewport'
+
+const viewport = new Viewport({
+  screenWidth: app.screen.width,
+  screenHeight: app.screen.height,
+  worldWidth: 2400,
+  worldHeight: 1600,
+  events: app.renderer.events,
+})
+app.stage.addChild(viewport)
+viewport.drag().pinch().wheel().decelerate()
+
+// width/height are the world size; points use world coordinates
+const heatmap = new HeatmapLayer({ width: 2400, height: 1600 })
+heatmap.setPoints(worldPoints)
+viewport.addChild(heatmap)
+
+// That's it — no setZoom() calls, no event wiring. The layer follows
+// the viewport's pan, zoom and rotation through its worldTransform.
+app.ticker.add(() => heatmap.update(app.renderer))`
 </script>
 
 <template>
@@ -71,6 +92,7 @@ app.ticker.add(() => {
         <nav class="ml-auto flex items-center gap-1 text-sm text-neutral-500 dark:text-neutral-400">
           <a href="#usage" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Usage</a>
           <a href="#playground" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Playground</a>
+          <a href="#viewport" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Viewport</a>
           <a href="#api" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
           <a
             href="https://github.com/hyfdev/pixi-heatmap"
@@ -151,6 +173,27 @@ app.ticker.add(() => {
         </ClientOnly>
       </section>
 
+      <!-- pixi-viewport -->
+      <section id="viewport" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">pixi-viewport</h2>
+        <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Drop the layer into a
+          <a href="https://github.com/davidfig/pixi-viewport" target="_blank" rel="noopener" class="underline decoration-neutral-300 underline-offset-2 hover:text-neutral-900 dark:decoration-neutral-600 dark:hover:text-neutral-100">pixi-viewport</a>
+          and it follows pan, zoom and rotation with zero configuration — the layer tracks its own
+          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">worldTransform</code>,
+          so no <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">setZoom()</code>
+          calls or event wiring are needed. Drag and scroll the demo:
+        </p>
+        <div class="mt-4">
+          <ClientOnly>
+            <ViewportDemo />
+          </ClientOnly>
+        </div>
+        <div class="mt-4">
+          <CodeBlock :code="viewportCode" lang="ts" />
+        </div>
+      </section>
+
       <!-- api reference -->
       <section id="api" class="scroll-mt-20 py-8">
         <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">API Reference</h2>
@@ -196,7 +239,12 @@ app.ticker.add(() => {
           </ApiEntry>
           <ApiEntry name="clear()" type="() => void">Remove all points.</ApiEntry>
           <ApiEntry name="setZoom(zoom)" type="(zoom: number) => void">
-            Adjust kernel scaling for the current zoom level.
+            Pin the kernel scaling manually and stop following ancestor transforms. By default the layer
+            auto-tracks its <code class="font-mono text-[13px]">worldTransform</code> scale, which keeps
+            on-screen density stable inside scaled parents such as pixi-viewport.
+          </ApiEntry>
+          <ApiEntry name="resumeAutoZoom()" type="() => void">
+            Re-enable worldTransform tracking after a manual <code class="font-mono text-[13px]">setZoom()</code>.
           </ApiEntry>
           <ApiEntry name="resize(width, height)" type="(width: number, height: number) => void">
             Resize the accumulation buffers.

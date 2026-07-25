@@ -221,12 +221,13 @@ export class HeatmapLayer extends Container {
   }
 
   /**
-   * Zoom-stable density: the effective radius scales with the zoom level.
-   * By default the layer tracks the scale of its own worldTransform every
-   * update(), so nesting it inside a pixi-viewport (or any scaled/rotated
-   * parent) just works — panning and rotating need nothing, and zooming
-   * keeps the on-screen density stable. Calling setZoom() switches off
-   * that tracking and pins the zoom manually.
+   * Zoom-stable density: `zoom` is the display scale the layer is shown at,
+   * and the effective kernel radius is `radius / zoom`, so blobs keep a
+   * constant on-screen size at any zoom level. By default the layer tracks
+   * the scale of its own worldTransform every update(), so nesting it inside
+   * a pixi-viewport (or any scaled/rotated parent) just works — panning and
+   * rotating need nothing, and zooming keeps the on-screen density stable.
+   * Calling setZoom() switches off that tracking and pins the zoom manually.
    */
   setZoom(zoom: number): void {
     this._autoZoom = false
@@ -739,7 +740,7 @@ export class HeatmapLayer extends Container {
   }
 
   private _syncRadius(): void {
-    this._intensity.radius = this._options.radius * this._zoom
+    this._intensity.radius = this._options.radius / this._zoom
   }
 
   private _rebuildLut(): void {

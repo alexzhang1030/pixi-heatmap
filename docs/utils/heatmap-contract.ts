@@ -36,9 +36,12 @@ export interface HeatmapLayerLike {
   addPoint(point: HeatmapPoint): void
   clear(): void
   setZoom(zoom: number): void
+  resumeAutoZoom(): void
   resize(width: number, height: number): void
   update(renderer: unknown): void
   destroy(): void
+  /** Kernel scaling currently in effect (auto-tracked from worldTransform). */
+  readonly zoom?: number
   /** Accumulation resolution currently in effect (exposed for diagnostics). */
   currentResolution?: number
 }
