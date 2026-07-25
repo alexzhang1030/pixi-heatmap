@@ -61,3 +61,7 @@ Three measurement artifacts cost real time during the trail-flicker hunt: the pl
 - Highlighting must stay server-only: `CodeBlock.vue` dynamically imports `docs/utils/highlighter.ts` behind `import.meta.server` inside `useAsyncData`, so the TS compiler and node_modules resolution never ship to the client; results ride the Nuxt payload.
 - Code samples that are fragments need a hidden prelude terminated by `// ---cut---` (type-checked, not displayed), or twoslash strict mode throws on undefined identifiers and Nuxt serializes the failure as a `NuxtError` payload entry — the block then renders empty after hydration.
 - Switching the docs app from `ssr: false` to `ssr: true` surfaced a hydration mismatch in `ThemeToggle` (server cannot know the client color preference) — the icon is wrapped in `<ClientOnly>`.
+
+## Canvas under overlays: positioned beats static
+
+A pixi canvas appended to a container is `position: static`, so any absolutely-positioned overlay in the same stacking context paints **on top of it** regardless of DOM order. In the RealWorldDemo the fake-page skeleton silently hid exactly the heat blobs that sat behind its blocks (sidebar/hero), looking like a rendering bug — the data and pipeline were fine. Fix: `app.canvas.style.position = 'relative'` so DOM order decides. When a heatmap region "doesn't render" behind UI overlays, check paint order before suspecting intensity normalization.

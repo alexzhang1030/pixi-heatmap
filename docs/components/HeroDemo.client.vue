@@ -33,13 +33,14 @@ onMounted(async () => {
     })
     app.stage.addChild(heatmap as never)
 
+    // Moving the cursor leaves a fading trail; dwelling in one spot keeps
+    // feeding heat into it until accumulation balances decay — a hotspot.
+    let cursor: { x: number; y: number } | null = null
+    let interacted = false
     const onPointerMove = (event: PointerEvent) => {
       const rect = el.getBoundingClientRect()
-      const x = event.clientX - rect.left
-      const y = event.clientY - rect.top
-      heatmap.addPoint({ x, y, value: 1 })
-      // a couple of satellite points make the blob feel soft
-      heatmap.addPoint({ x: x + (Math.random() - 0.5) * 24, y: y + (Math.random() - 0.5) * 24, value: 0.4 })
+      interacted = true
+      cursor = { x: event.clientX - rect.left, y: event.clientY - rect.top }
     }
     el.addEventListener('pointermove', onPointerMove)
 
@@ -48,7 +49,31 @@ onMounted(async () => {
     })
     observer.observe(el)
 
-    app.ticker.add(() => {
+    let time = 0
+    let scripted = { x: el.clientWidth / 2, y: el.clientHeight / 2 }
+    app.ticker.add((ticker) => {
+      time += ticker.deltaMS
+
+      let p = cursor
+      if (!interacted) {
+        // scripted stand-in until the first real pointer move: wander for a
+        // while, then dwell so visitors see the hotspot build on its own
+        const t = time / 1000
+        const dwell = t % 7 > 4.5
+        if (!dwell) {
+          scripted = {
+            x: el.clientWidth * (0.5 + 0.38 * Math.sin(t * 1.3)),
+            y: el.clientHeight * (0.5 + 0.38 * Math.sin(t * 1.9)),
+          }
+        }
+        p = scripted
+      }
+
+      if (p) {
+        heatmap.addPoint({ x: p.x, y: p.y, value: 1 })
+        // a satellite point makes the blob feel soft
+        heatmap.addPoint({ x: p.x + (Math.random() - 0.5) * 24, y: p.y + (Math.random() - 0.5) * 24, value: 0.4 })
+      }
       heatmap.update(app.renderer)
     })
 
@@ -87,7 +112,7 @@ onBeforeUnmount(() => {
         v-else
         class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
       >
-        move your mouse
+        move your mouse — linger and a hotspot forms
       </span>
     </div>
   </div>

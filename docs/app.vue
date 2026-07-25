@@ -72,7 +72,6 @@ declare const app: Application
 declare const worldPoints: { x: number; y: number; value?: number }[]
 // ---cut---
 import { Viewport } from 'pixi-viewport'
-
 const viewport = new Viewport({
   screenWidth: app.screen.width,
   screenHeight: app.screen.height,
@@ -91,6 +90,28 @@ viewport.addChild(heatmap)
 // That's it — no setZoom() calls, no event wiring. The layer follows
 // the viewport's pan, zoom and rotation through its worldTransform.
 app.ticker.add(() => heatmap.update(app.renderer))`
+
+const realworldCode = `import { HeatmapLayer } from 'pixi-heatmap'
+
+declare const heatmap: HeatmapLayer
+declare function project(lng: number, lat: number): { x: number; y: number }
+
+interface EarthquakeGeoJSON {
+  features: {
+    geometry: { coordinates: number[] }
+    properties: { mag: number }
+  }[]
+}
+// ---cut---
+const res = await fetch('/data/earthquakes.geojson')
+const data: EarthquakeGeoJSON = await res.json()
+
+heatmap.setPoints(
+  data.features.map((f) => ({
+    ...project(f.geometry.coordinates[0]!, f.geometry.coordinates[1]!),
+    value: f.properties.mag, // intensity carries the magnitude
+  })),
+)`
 </script>
 
 <template>
@@ -106,6 +127,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           <a href="#usage" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Usage</a>
           <a href="#playground" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Playground</a>
           <a href="#viewport" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Viewport</a>
+          <a href="#examples" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Examples</a>
           <a href="#api" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
           <a
             href="https://github.com/hyfdev/pixi-heatmap"
@@ -204,6 +226,24 @@ app.ticker.add(() => heatmap.update(app.renderer))`
         </div>
         <div class="mt-4">
           <CodeBlock :code="viewportCode" lang="ts" twoslash />
+        </div>
+      </section>
+
+      <!-- real-world examples -->
+      <section id="examples" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Real-world data</h2>
+        <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          The layer doesn't care where points come from — GeoJSON features, GPS logs, or product analytics
+          all reduce to <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">{ x, y, value }</code>.
+          Three generated datasets below stand in for the usual sources:
+        </p>
+        <div class="mt-4">
+          <ClientOnly>
+            <RealWorldDemo />
+          </ClientOnly>
+        </div>
+        <div class="mt-4">
+          <CodeBlock :code="realworldCode" lang="ts" twoslash />
         </div>
       </section>
 
