@@ -114,6 +114,7 @@ export class HeatmapLayer extends Container {
    */
   private _epoch = 0
   private _rtDirty = true
+  private _autoZoom = true
   private _lastAutoMaxEstimate = 0
   private _rendering = false
   private _lastFrameTime = -1
@@ -219,13 +220,46 @@ export class HeatmapLayer extends Container {
     this._pendingSplats = []
   }
 
-  /** Zoom-stable density: the effective radius scales with the zoom level. */
+  /**
+   * Zoom-stable density: the effective radius scales with the zoom level.
+   * By default the layer tracks the scale of its own worldTransform every
+   * update(), so nesting it inside a pixi-viewport (or any scaled/rotated
+   * parent) just works — panning and rotating need nothing, and zooming
+   * keeps the on-screen density stable. Calling setZoom() switches off
+   * that tracking and pins the zoom manually.
+   */
   setZoom(zoom: number): void {
+    this._autoZoom = false
+    this._setZoom(zoom)
+  }
+
+  /** Re-enables worldTransform tracking after a manual setZoom(). */
+  resumeAutoZoom(): void {
+    this._autoZoom = true
+  }
+
+  private _setZoom(zoom: number): void {
     if (zoom === this._zoom) return
 
     this._zoom = zoom
     this._syncRadius()
     this._fullSplatNeeded = true
+  }
+
+  /**
+   * Follows the worldTransform scale (column length — rotation-invariant,
+   * so viewport rotation never disturbs it). Runs every update; a >0.1%
+   * relative change triggers a zoom re-splat.
+   */
+  private _trackWorldZoom(): void {
+    if (!this._autoZoom) return
+
+    const t = this.worldTransform
+    const scale = Math.sqrt(t.a * t.a + t.b * t.b)
+
+    if (scale > 0 && Math.abs(scale - this._zoom) / this._zoom > 0.001) {
+      this._setZoom(scale)
+    }
   }
 
   setRadius(radius: number): void {
@@ -324,6 +358,8 @@ export class HeatmapLayer extends Container {
     const frameMs = this._lastFrameTime < 0 ? 0 : now - this._lastFrameTime
 
     this._lastFrameTime = now
+
+    this._trackWorldZoom()
 
     if (this._adaptive && frameMs > 0) {
       const scale = this._adaptive.update(frameMs)
