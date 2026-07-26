@@ -10,8 +10,8 @@ import {
 
 import { SPLAT_GL_FRAGMENT, SPLAT_GL_VERTEX, SPLAT_WGSL } from "./shaders"
 
-/** Desktop/WebGPU draw ceiling: the bounded Earth grid fits in one draw. */
-export const INSTANCE_CHUNK_SIZE = 262_144
+/** Desktop/WebGPU draw ceiling: the 500k headline workload fits in one draw. */
+export const INSTANCE_CHUNK_SIZE = 524_288
 /** iOS WebKit has shipped devices that drop draws above ~507 instances. */
 export const IOS_INSTANCE_CHUNK_SIZE = 512
 const MIN_INSTANCE_CAPACITY = 512
@@ -63,7 +63,7 @@ interface InstanceChunk {
 
 /**
  * Instanced splat pass: one unit quad per point, additive-blended into the
- * accumulation target. Desktop chunks grow geometrically up to 262,144
+ * accumulation target. Desktop chunks grow geometrically up to 524,288
  * instances, while iOS chunks stay at 512; the quad corners remain a
  * divisor-0 attribute.
  *

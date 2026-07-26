@@ -61,8 +61,8 @@ interface QueuedJob {
 /**
  * Double-buffered worker client: each job transfers a points buffer and an
  * output buffer out, and the worker transfers both back with the result, so
- * steady-state aggregation allocates nothing. Only the latest job matters —
- * a submit while busy replaces the pending one.
+ * steady-state aggregation reuses its bulk ArrayBuffers. Only the latest job
+ * matters — a submit while busy replaces the pending one.
  *
  * Results are always delivered to the callback of the job that produced
  * them (never to the latest submitter's callback), because the callback

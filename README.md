@@ -1,7 +1,7 @@
 # pixi-heatmap
 
 <p>
-  <img src="docs/public/logo.png" alt="pixi-heatmap logo" width="72" height="72" align="left" />
+  <img src="https://raw.githubusercontent.com/alexzhang1030/pixi-heatmap/main/docs/public/logo.png" alt="pixi-heatmap logo" width="72" height="72" align="left" />
   Blended GPU heatmaps for <strong>PixiJS v8</strong> — smooth KDE-style density fields (not heat blocks), <strong>500k points at 120 fps</strong>, on <strong>WebGL and WebGPU</strong> with a single code path.
 </p>
 
@@ -15,9 +15,9 @@ npm i pixi-heatmap pixi.js
 
 - **Two render passes.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, G = count), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
 - **Fill-rate frugal.** Compact quadratic kernel (quads carry zero wasted area), adaptive-resolution accumulation (1.0× → 0.25× with bilinear upscale), driven by a frame-time EMA feedback loop with hysteresis.
-- **CPU-frugal.** Zero steady-state allocations, dirty-range `bufferSubData` uploads, optional Web Worker aggregation (transferable double-buffering; near-lossless grid binning cuts instance counts 10–100× on dense data).
+- **CPU-frugal.** Reused typed-array stores, scratch tables, and transferable worker buffers keep bulk data allocation-free; dirty-range uploads and near-lossless grid binning cut upload volume and dense instance counts.
 - **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float` ~99.9%, core in WebGPU) with an `rgba8unorm` fallback. No point sprites, no readbacks, no 32-bit float blending.
-- **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 262,144 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
+- **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 524,288 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
 
 ## Quick start
 
@@ -126,7 +126,8 @@ pnpm typecheck    # tsc --noEmit (TypeScript 7, native)
 pnpm lint         # oxlint
 pnpm test         # vitest — data layer, gradient, aggregation, adaptive controller
 node scripts/verify-heatmap.mjs   # headless-Chrome e2e: both backends, pixel readback
-node scripts/stress-heatmap.mjs   # 500k-point + trail-mode stress, saves screenshots
+node scripts/verify-draw-calls.mjs # 500k direct path: one splat draw + one colorize draw
+node scripts/stress-heatmap.mjs   # playground static + trail-mode stress, saves screenshots
 ```
 
 ## Credits

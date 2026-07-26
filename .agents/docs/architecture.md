@@ -7,7 +7,7 @@ data layer (optionally in a Worker)     GPU layer (main thread, Pixi v8)
 ┌──────────────────┐                  ┌────────────────────────────────────┐
 │ PointStore        │  dirty ranges  │ IntensityPass                       │
 │  Float32Array +   │────────────────▶│  instanced quads                    │
-│  birth frames     │  transferable   │  262,144/draw desktop, 512 iOS     │
+│  birth frames     │  transferable   │  524,288/draw desktop, 512 iOS     │
 │ GridAggregator    │  double-buffer  │  compact quadratic kernel in FS,    │
 │  bounded dense or │                 │  blendMode 'add'                    │
 │  exact hash grid  │                 │  → RenderTexture rgba16float        │
@@ -26,7 +26,7 @@ Boundary rationale:
 - **Data/GPU split at the buffer boundary** — the only thing crossing is typed-array ranges. That is what makes the Worker optional rather than architectural: the same pure aggregation module runs on either side.
 - **GL stays on the main thread; Workers only prepare data** — Safari's worker-WebGL support is unreliable (2D-only OffscreenCanvas in 16.4), and Pixi's WebWorkerAdapter can't save us there.
 - **Two GPU draws for a 150k-point desktop replacement** — one large instanced splat into a half-float RT, then one direct LUT mesh. The direct display mesh samples the accumulation RT in layer-local UVs and removes Pixi's filter input-capture draw. Constructed, cleared, and exhausted layers keep the display mesh non-renderable, so an empty frame adds zero draws.
-- **Instance capacity follows the dataset** — desktop buffers grow from 512 to 262,144 instances per draw, reducing 150k points to one splat draw. iOS uses a 512-instance ceiling for the historical WebKit instancing limit. A fourfold size reduction triggers a geometric shrink.
+- **Instance capacity follows the dataset** — desktop buffers grow from 512 to 524,288 instances per draw, reducing the 500k headline workload to one splat draw. iOS uses a 512-instance ceiling for the historical WebKit instancing limit. A fourfold size reduction triggers a geometric shrink.
 - **Aggregation chooses a bounded dense grid or exact hash fallback** — in-bounds pixel worlds use generation-stamped typed arrays; unbounded or out-of-range coordinates use the exact spatial hash. Both paths preserve insertion order and float results.
 - **Typed replacement is a first-class boundary** — `setRaw(Float32Array, count?)` copies interleaved triples directly into `PointStore`; object projection stays available through `setPoints`.
 - **Synchronous aggregation owns a bounded result pool** — results copy out of the shared aggregation scratch so same-frame jobs stay independent, then return to a four-buffer best-fit pool after staging. Repeated inline aggregation reaches a zero-allocation steady state.

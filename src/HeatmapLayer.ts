@@ -1,6 +1,11 @@
 import { Container, Matrix, RenderTexture, Texture } from "pixi.js"
 
-import type { DestroyOptions, Renderer, TextureSource } from "pixi.js"
+import type {
+  DestroyOptions,
+  Renderer,
+  RenderOptions,
+  TextureSource,
+} from "pixi.js"
 
 import { AdaptiveResolution } from "./adaptive"
 import { ColorizeMesh } from "./ColorizeMesh"
@@ -78,6 +83,14 @@ export class HeatmapLayer extends Container {
    * here: parenting its mesh breaks its draw on WebGPU (see gotchas.md).
    */
   private readonly _frame = new Container({ label: "heatmap-frame" })
+  private readonly _frameRenderOptions: RenderOptions = {
+    container: this._frame,
+    clear: false,
+  }
+  private readonly _decayRenderOptions: RenderOptions = {
+    container: this._frame,
+    clear: true,
+  }
   private readonly _lutData = new Uint8ClampedArray(LUT_SIZE * 4)
   private readonly _scratch: AggregationScratch = createAggregationScratch()
   private readonly _aggregationBounds: AggregationBounds
@@ -108,9 +121,9 @@ export class HeatmapLayer extends Container {
    * than one result between frames, and a single-slot field silently drops
    * every result but the last while their tails advance — permanent loss.
    */
-  private _pendingResults: PendingResult[] = []
+  private readonly _pendingResults: PendingResult[] = []
   /** Append results drained this frame, waiting to be splatted in _render. */
-  private _pendingSplats: PendingResult[] = []
+  private readonly _pendingSplats: PendingResult[] = []
   private _appendsSinceSync = false
   /**
    * Points below this index are covered by a landed aggregation result;
@@ -298,8 +311,8 @@ export class HeatmapLayer extends Container {
   private _releasePending(): void {
     for (const result of this._pendingResults) result.release?.()
     for (const splat of this._pendingSplats) splat.release?.()
-    this._pendingResults = []
-    this._pendingSplats = []
+    this._pendingResults.length = 0
+    this._pendingSplats.length = 0
   }
 
   /** Sets the layer position in its parent's coordinate space. */
@@ -727,12 +740,10 @@ export class HeatmapLayer extends Container {
         this._fullSplatNeeded = false
         this._incrementalMin = -1
         this._incrementalMax = -1
-        this._setFrameChildren({ fullSplat: true })
-        renderer.render({
-          container: this._frame,
-          target: this._rt!,
-          clear: true,
-        })
+        this._setFrameChildren(true, false)
+        this._frameRenderOptions.target = this._rt!
+        this._frameRenderOptions.clear = true
+        renderer.render(this._frameRenderOptions)
         this._rtDirty = false
       }
       // A full splat rewrites the whole field; anything staged below would
@@ -749,8 +760,6 @@ export class HeatmapLayer extends Container {
     if (this._pendingSplats.length > 0) {
       const splats = this._pendingSplats
 
-      this._pendingSplats = []
-
       for (const splat of splats) {
         for (
           let start = 0;
@@ -762,6 +771,7 @@ export class HeatmapLayer extends Container {
         }
         splat.release?.()
       }
+      splats.length = 0
     } else if (this._incrementalMin >= 0) {
       const min = this._incrementalMin
       const max = this._incrementalMax
@@ -796,16 +806,16 @@ export class HeatmapLayer extends Container {
       // it under _frame makes its draw silently no-op on WebGPU (the RT is
       // then wiped by clear:true every frame and the trail dies); the same
       // structure is fine on WebGL. See .agents/docs/gotchas.md.
-      renderer.render({
-        container: this._decayPass!.mesh,
-        target,
-        clear: true,
-      })
+      this._decayRenderOptions.container = this._decayPass!.mesh
+      this._decayRenderOptions.target = target
+      renderer.render(this._decayRenderOptions)
     }
 
     if (staged > 0) {
-      this._setFrameChildren({ staged: true })
-      renderer.render({ container: this._frame, target, clear: this._rtDirty })
+      this._setFrameChildren(false, true)
+      this._frameRenderOptions.target = target
+      this._frameRenderOptions.clear = this._rtDirty
+      renderer.render(this._frameRenderOptions)
       this._rtDirty = false
       this._intensity.commitStaging()
     }
@@ -821,12 +831,9 @@ export class HeatmapLayer extends Container {
   }
 
   /** Toggles the frame group's children; they are never re-parented. */
-  private _setFrameChildren(active: {
-    fullSplat?: boolean
-    staged?: boolean
-  }): void {
-    this._intensity.root.renderable = active.fullSplat === true
-    this._intensity.stagingRoot.renderable = active.staged === true
+  private _setFrameChildren(fullSplat: boolean, staged: boolean): void {
+    this._intensity.root.renderable = fullSplat
+    this._intensity.stagingRoot.renderable = staged
   }
 
   private _aggregateDecayAppend(dirtyMin: number, dirtyMax: number): void {
@@ -1093,8 +1100,6 @@ export class HeatmapLayer extends Container {
 
     const results = this._pendingResults
 
-    this._pendingResults = []
-
     for (const result of results) {
       if (result.append) {
         // Incremental: splat additively onto the current field in _render
@@ -1118,7 +1123,7 @@ export class HeatmapLayer extends Container {
       // (the worker is FIFO), so those queued append splats would be
       // double-counted — drop them.
       for (const splat of this._pendingSplats) splat.release?.()
-      this._pendingSplats = []
+      this._pendingSplats.length = 0
 
       this._intensity.write(
         result.data,
@@ -1135,6 +1140,7 @@ export class HeatmapLayer extends Container {
       result.release?.()
       this._fullSplatNeeded = true
     }
+    results.length = 0
   }
 
   private _handleWorkerFailure(): void {
