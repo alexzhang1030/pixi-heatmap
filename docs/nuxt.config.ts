@@ -22,8 +22,8 @@ export default defineNuxtConfig({
     head: {
       title: 'pixi-heatmap — Blended GPU heatmaps for PixiJS v8',
       link: [
-        { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' },
-        { rel: 'icon', type: 'image/png', href: '/logo.png' },
+        { rel: 'icon', type: 'image/png', sizes: '512x512', href: '/icon.png' },
+        { rel: 'apple-touch-icon', sizes: '192x192', href: '/icon-192.png' },
         { rel: 'shortcut icon', href: '/favicon.ico' },
       ],
       meta: [
@@ -31,7 +31,7 @@ export default defineNuxtConfig({
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         { property: 'og:title', content: 'pixi-heatmap — Blended GPU heatmaps for PixiJS v8' },
         { property: 'og:description', content: 'Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to billion-point streams.' },
-        { property: 'og:image', content: '/logo.png' },
+        { property: 'og:image', content: '/icon.png' },
       ],
     },
   },

@@ -1,7 +1,7 @@
 # pixi-heatmap
 
 <p>
-  <img src="docs/public/logo.svg" alt="pixi-heatmap logo" width="72" height="72" align="left" />
+  <img src="docs/public/logo.png" alt="pixi-heatmap logo" width="72" height="72" align="left" />
   Blended GPU heatmaps for <strong>PixiJS v8</strong> — smooth KDE-style density fields (not heat blocks), <strong>500k points at 120 fps</strong>, on <strong>WebGL and WebGPU</strong> with a single code path.
 </p>
 

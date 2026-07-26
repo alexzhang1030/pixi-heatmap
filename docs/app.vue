@@ -167,7 +167,7 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
     <!-- header -->
     <header class="border-b border-neutral-200 dark:border-neutral-800">
       <div class="mx-auto flex h-14 max-w-3xl items-center gap-3 px-6">
-        <img src="/logo.svg" alt="pixi-heatmap logo" class="size-6 rounded-md">
+        <img src="/icon.png" alt="pixi-heatmap logo" class="size-6 rounded-md">
         <span class="whitespace-nowrap font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">pixi-heatmap</span>
         <span class="rounded-full border border-neutral-200 px-2 py-0.5 font-mono text-[11px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
           v0.1.0
