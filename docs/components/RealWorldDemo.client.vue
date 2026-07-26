@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
+import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
+import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
 type DatasetId = 'nyc-taxi' | 'gowalla-sf' | 'nyc-poi'
 
@@ -42,6 +43,7 @@ interface LoadedDataset {
   meta: DatasetMeta
   /** little-endian f32 triples (nx, ny, value), nx/ny in [0, 1], pre-shuffled */
   data: Float32Array
+  projected?: { width: number; height: number; data: Float32Array }
 }
 
 const cache = new Map<DatasetId, Promise<LoadedDataset>>()
@@ -68,18 +70,24 @@ function letterbox(aspect: [number, number], w: number, h: number) {
   return { x: (w - aw * scale) / 2, y: (h - ah * scale) / 2, w: aw * scale, h: ah * scale, scale }
 }
 
-/** Letterbox-project normalized points into canvas space. */
-function project(loaded: LoadedDataset, count: number, w: number, h: number): HeatmapPoint[] {
-  const { x: ox, y: oy, w: pw, h: ph } = letterbox(loaded.meta.aspect, w, h)
-  const n = Math.min(count, loaded.data.length / 3)
-  const points: HeatmapPoint[] = []
-  for (let i = 0; i < n; i++) {
-    points.push({
-      x: ox + loaded.data[i * 3]! * pw,
-      y: oy + loaded.data[i * 3 + 1]! * ph,
-      value: loaded.data[i * 3 + 2]!,
-    })
+/** Letterbox-project normalized triples once per canvas size. */
+function project(loaded: LoadedDataset, w: number, h: number): Float32Array {
+  if (loaded.projected?.width === w && loaded.projected.height === h) {
+    return loaded.projected.data
   }
+
+  const { x: ox, y: oy, w: pw, h: ph } = letterbox(loaded.meta.aspect, w, h)
+  const points = new Float32Array(loaded.data.length)
+  const n = loaded.data.length / 3
+
+  for (let i = 0; i < n; i++) {
+    points[i * 3] = ox + loaded.data[i * 3]! * pw
+    points[i * 3 + 1] = oy + loaded.data[i * 3 + 1]! * ph
+    points[i * 3 + 2] = loaded.data[i * 3 + 2]!
+  }
+
+  loaded.projected = { width: w, height: h, data: points }
+
   return points
 }
 
@@ -94,29 +102,68 @@ const countOptions = computed(() => {
   return options
 })
 
+let datasetRequest = 0
+
 async function applyDataset() {
   if (!heatmap || !el) return
+  const request = ++datasetRequest
+  const requestedDataset = dataset.value
+  const requestedHeatmap = heatmap
+  const requestedElement = el
+
   loading.value = true
+  error.value = ''
   const start = performance.now()
   try {
-    const loaded = await loadDataset(dataset.value)
-    // a newer switch may have happened while fetching
-    if (!heatmap || !el) return
-    currentMeta.value = loaded.meta
-    const rect = letterbox(loaded.meta.aspect, el.clientWidth, el.clientHeight)
-    box.value = { x: rect.x, y: rect.y, w: rect.w, h: rect.h }
-    if (!countOptions.value.includes(pointCount.value)) {
-      pointCount.value = countOptions.value[countOptions.value.length - 1] ?? loaded.meta.total
+    const loaded = await loadDataset(requestedDataset)
+    if (
+      request !== datasetRequest ||
+      dataset.value !== requestedDataset ||
+      heatmap !== requestedHeatmap ||
+      el !== requestedElement
+    ) {
+      return
     }
-    const points = project(loaded, pointCount.value, el.clientWidth, el.clientHeight)
-    heatmap.setPoints(points)
-    stats.points = points.length
+
+    currentMeta.value = loaded.meta
+    const rect = letterbox(
+      loaded.meta.aspect,
+      requestedElement.clientWidth,
+      requestedElement.clientHeight,
+    )
+    box.value = { x: rect.x, y: rect.y, w: rect.w, h: rect.h }
+    const availableCounts = [
+      ...new Set(
+        [10_000, 50_000, 150_000].map((count) =>
+          Math.min(count, loaded.meta.total),
+        ),
+      ),
+    ]
+    const appliedCount = availableCounts.includes(pointCount.value)
+      ? pointCount.value
+      : (availableCounts.at(-1) ?? loaded.meta.total)
+
+    if (appliedCount !== pointCount.value) {
+      pointCount.value = appliedCount
+    }
+
+    const points = project(
+      loaded,
+      requestedElement.clientWidth,
+      requestedElement.clientHeight,
+    )
+    const count = Math.min(appliedCount, points.length / 3)
+
+    requestedHeatmap.setRaw(points, count)
+    stats.points = count
     stats.ms = Math.round((performance.now() - start) * 10) / 10
     stats.source = loaded.meta.source
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (request === datasetRequest) {
+      error.value = e instanceof Error ? e.message : String(e)
+    }
   } finally {
-    loading.value = false
+    if (request === datasetRequest) loading.value = false
   }
 }
 
@@ -180,17 +227,25 @@ onMounted(async () => {
     }
     await applyDataset()
 
+    let resizeFrame = 0
     const observer = new ResizeObserver(() => {
-      heatmap?.resize(el!.clientWidth, el!.clientHeight)
-      applyDataset()
+      cancelAnimationFrame(resizeFrame)
+      resizeFrame = requestAnimationFrame(() => {
+        heatmap?.resize(el!.clientWidth, el!.clientHeight)
+        void applyDataset()
+      })
     })
     observer.observe(el)
 
     app.ticker.add(() => {
       heatmap?.update(app.renderer)
     })
+    const unbindTickerVisibility = bindTickerVisibility(el, app.ticker)
 
     cleanup = () => {
+      datasetRequest++
+      cancelAnimationFrame(resizeFrame)
+      unbindTickerVisibility()
       app.ticker.stop()
       observer.disconnect()
       replaceHeatmap = undefined

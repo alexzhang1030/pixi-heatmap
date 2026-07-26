@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
+import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
+import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
 /**
  * Streaming stress test: raw points are sampled from the NASA Black Marble
  * night-lights density, binned into 0.5° cells on the main thread, and the
- * weighted cells are re-fed to the layer continuously — the GPU pipeline
- * runs a full aggregation + splat of up to 259k weighted points while the
- * raw counter climbs to one billion.
+ * weighted cells are re-fed to the layer continuously. Direct mode splats
+ * the compact cell buffer; Worker mode runs aggregation off-thread before
+ * the same GPU pass. The raw counter climbs to one billion.
  *
  * The whole map lives in a pixi-viewport (2048×1024 world units), so
  * ctrl/⌘+scroll zooms, middle-drag pans and touch pinch works — the layer
@@ -175,6 +176,7 @@ onMounted(async () => {
         maxIntensity: 'auto',
         minOpacity: 0.05,
         resolution: 'adaptive',
+        aggregation: workerEnabled,
         worker: workerEnabled,
       })
     }
@@ -184,11 +186,12 @@ onMounted(async () => {
     const alias = buildAlias(density)
     const rand = mulberry32(0x9e3779b9)
     const cellPoint = new Int32Array(CELL_W * CELL_H).fill(-1)
-
-    interface CellPoint extends HeatmapPoint {
-      weight: number
-    }
-    let active: CellPoint[] = []
+    const activeData = new Float32Array(CELL_W * CELL_H * 3)
+    const weights = new Float64Array(CELL_W * CELL_H)
+    const touched = new Int32Array(CELL_W * CELL_H)
+    const touchedStamp = new Uint32Array(CELL_W * CELL_H)
+    let activeCount = 0
+    let ingestGeneration = 0
 
     let ingested = 0
     let frames = 0
@@ -196,6 +199,14 @@ onMounted(async () => {
     function ingest(n: number) {
       const t0 = performance.now()
       const { pix, prob, alias: al, n: columns } = alias
+      let touchedCount = 0
+
+      ingestGeneration = (ingestGeneration + 1) >>> 0
+      if (ingestGeneration === 0) {
+        touchedStamp.fill(0)
+        ingestGeneration = 1
+      }
+
       for (let k = 0; k < n; k++) {
         const col = (rand() * columns) | 0
         const p = rand() < prob[col]! ? pix[col]! : pix[al[col]!]!
@@ -205,21 +216,31 @@ onMounted(async () => {
         const cy = (py * CELL_H) >> 9
         const cell = cy * CELL_W + cx
         if (cellPoint[cell] === -1) {
-          cellPoint[cell] = active.length
-          active.push({
-            x: ((cx + 0.5) / CELL_W) * WORLD_W,
-            y: ((cy + 0.5) / CELL_H) * WORLD_H,
-            value: 0,
-            weight: 0,
-          })
+          const pointIndex = activeCount++
+          const offset = pointIndex * 3
+
+          cellPoint[cell] = pointIndex
+          activeData[offset] = ((cx + 0.5) / CELL_W) * WORLD_W
+          activeData[offset + 1] = ((cy + 0.5) / CELL_H) * WORLD_H
+          activeData[offset + 2] = 0
         }
-        active[cellPoint[cell]!]!.weight += 1
+        const pointIndex = cellPoint[cell]!
+
+        weights[pointIndex] += 1
+        if (touchedStamp[pointIndex] !== ingestGeneration) {
+          touchedStamp[pointIndex] = ingestGeneration
+          touched[touchedCount++] = pointIndex
+        }
       }
       // The accumulation RT is rgba16float — raw counts (millions in hot
       // cells) overflow half-float's 65504 max into Infinity and vanish.
       // log2 keeps the field in range AND compresses the city/rural dynamic
       // range so both stay visible under the auto max.
-      for (const p of active) p.value = Math.log2(p.weight + 1)
+      for (let i = 0; i < touchedCount; i++) {
+        const pointIndex = touched[i]!
+
+        activeData[pointIndex * 3 + 2] = Math.log2(weights[pointIndex]! + 1)
+      }
       ingested += n
       return performance.now() - t0
     }
@@ -233,7 +254,7 @@ onMounted(async () => {
       const previous = heatmap
       workerEnabled = worker.value
       heatmap = createHeatmap()
-      if (active.length > 0) heatmap.setPoints(active)
+      if (activeCount > 0) heatmap.setRaw(activeData, activeCount)
       viewport.addChild(heatmap as never)
       viewport.removeChild(previous as never)
       previous.destroy()
@@ -247,7 +268,7 @@ onMounted(async () => {
         ingestMs = ingestMs * 0.9 + ingest(n) * 0.1
         const now = performance.now()
         if (!workerEnabled || now - lastLayerSync >= WORKER_SYNC_MS || ingested >= TARGET) {
-          heatmap.setPoints(active)
+          heatmap.setRaw(activeData, activeCount)
           lastLayerSync = now
         }
         if (ingested >= TARGET) done.value = true
@@ -258,7 +279,7 @@ onMounted(async () => {
 
       if (++frames % 15 === 0) {
         stats.ingested = ingested
-        stats.cells = active.length
+        stats.cells = activeCount
         stats.fps = Math.round(1000 / ticker.deltaMS)
         stats.updateMs = Math.round(updateMs * 100) / 100
         stats.ingestMs = Math.round(ingestMs * 10) / 10
@@ -268,7 +289,10 @@ onMounted(async () => {
 
     function reset() {
       cellPoint.fill(-1)
-      active = []
+      weights.fill(0)
+      touchedStamp.fill(0)
+      activeCount = 0
+      ingestGeneration = 0
       ingested = 0
       done.value = false
       running.value = true
@@ -281,6 +305,7 @@ onMounted(async () => {
       viewport.resize(el.clientWidth, el.clientHeight, WORLD_W, WORLD_H)
     })
     observer.observe(el)
+    const unbindTickerVisibility = bindTickerVisibility(el, app.ticker)
 
     // debug/e2e hook
     const hook = {
@@ -296,6 +321,7 @@ onMounted(async () => {
     ;(window as unknown as { __earth?: unknown }).__earth = hook
 
     cleanup = () => {
+      unbindTickerVisibility()
       app.ticker.stop()
       observer.disconnect()
       replaceHeatmap = undefined
@@ -355,14 +381,14 @@ onBeforeUnmount(() => {
     <div
       class="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-neutral-800 bg-neutral-900/40 px-4 py-3 text-sm"
     >
-      <div class="flex items-center gap-3">
+      <div class="flex w-full flex-col items-start gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
         <span class="text-xs font-medium text-neutral-400">Ingest rate</span>
-        <div class="inline-flex rounded-lg border border-neutral-700 bg-neutral-950 p-0.5">
+        <div class="grid w-full grid-cols-3 rounded-lg border border-neutral-700 bg-neutral-950 p-0.5 sm:inline-flex sm:w-auto">
           <button
             v-for="r in RATES"
             :key="r"
             type="button"
-            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            class="rounded-md px-2 py-1 text-xs font-medium transition-colors sm:px-3"
             :class="rate === r
               ? 'bg-neutral-100 text-neutral-900'
               : 'text-neutral-400 hover:text-neutral-100'"

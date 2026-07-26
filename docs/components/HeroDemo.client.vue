@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
+import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
 const host = ref<HTMLElement | null>(null)
 const failed = ref(false)
@@ -102,8 +103,10 @@ onMounted(async () => {
       }
       heatmap.update(app.renderer)
     })
+    const unbindTickerVisibility = bindTickerVisibility(el, app.ticker)
 
     cleanup = () => {
+      unbindTickerVisibility()
       app.ticker.stop()
       observer.disconnect()
       replaceHeatmap = undefined

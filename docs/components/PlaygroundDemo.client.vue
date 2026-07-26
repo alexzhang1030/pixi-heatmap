@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
+import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
+import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
 type Backend = 'webgl' | 'webgpu'
 type Mode = 'static' | 'trail'
@@ -54,7 +55,7 @@ const pointCount = computed(() => {
 const stats = reactive({ fps: 0, frameMs: 0, resolution: '—' })
 const view = reactive({ zoom: 1, rotation: 0, panning: false })
 
-let staticPointsPromise: Promise<HeatmapPoint[]> | undefined
+let staticPointsPromise: Promise<Float32Array> | undefined
 let playgroundHandle: PlaygroundHandle | undefined
 let cleanup: (() => void) | undefined
 let rebuildTimer: ReturnType<typeof setTimeout> | undefined
@@ -75,14 +76,12 @@ function loadStaticPoints() {
     const scale = Math.min(WORLD_WIDTH / aspectWidth, WORLD_HEIGHT / aspectHeight)
     const offsetX = (WORLD_WIDTH - aspectWidth * scale) / 2
     const offsetY = (WORLD_HEIGHT - aspectHeight * scale) / 2
-    const points: HeatmapPoint[] = []
+    const points = new Float32Array(raw.length)
 
     for (let i = 0; i < raw.length; i += 3) {
-      points.push({
-        x: offsetX + raw[i]! * scale,
-        y: offsetY + raw[i + 1]! * scale,
-        value: raw[i + 2]!,
-      })
+      points[i] = offsetX + raw[i]! * aspectWidth * scale
+      points[i + 1] = offsetY + raw[i + 1]! * aspectHeight * scale
+      points[i + 2] = raw[i + 2]!
     }
     return points
   })
@@ -125,7 +124,7 @@ async function rebuild() {
     const isTrail = options.mode === 'trail'
     const [{ pixi, HeatmapLayer }, staticPoints] = await Promise.all([
       loadPixiHeatmap(),
-      isTrail ? Promise.resolve([]) : loadStaticPoints(),
+      isTrail ? Promise.resolve(new Float32Array(0)) : loadStaticPoints(),
     ])
 
     const app = new pixi.Application()
@@ -215,7 +214,10 @@ async function rebuild() {
 
     function setPointCount(count: number) {
       if (isTrail) return
-      heatmap.setPoints(staticPoints.slice(0, Math.min(count, staticPoints.length)))
+      heatmap.setRaw(
+        staticPoints,
+        Math.min(count, staticPoints.length / 3),
+      )
     }
 
     reset()
@@ -348,6 +350,7 @@ async function rebuild() {
             : '100%'
       }
     })
+    const unbindTickerVisibility = bindTickerVisibility(frame, app.ticker)
 
     playgroundHandle = {
       app,
@@ -361,6 +364,7 @@ async function rebuild() {
     ;(window as unknown as { __playground?: PlaygroundHandle }).__playground = playgroundHandle
 
     cleanup = () => {
+      unbindTickerVisibility()
       app.ticker.stop()
       observer.disconnect()
       el.removeEventListener('pointerdown', onPointerDown)

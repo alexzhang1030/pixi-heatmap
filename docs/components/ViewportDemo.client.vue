@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useElementSize, useMediaQuery } from '@vueuse/core'
-import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
+import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
+import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
 type Backend = 'webgl' | 'webgpu'
 
@@ -243,13 +244,13 @@ async function rebuild() {
     // on the shared 3857 world space the tiles use
     const minMercX = mercX(minLng)
     const maxMercY = mercY(maxLat)
-    const points: HeatmapPoint[] = []
+    const points = new Float32Array((geo.length / 2) * 3)
     for (let i = 0; i < geo.length; i += 2) {
-      points.push({
-        x: (mercX(geo[i]!) - minMercX) * WORLD_SCALE,
-        y: (maxMercY - mercY(geo[i + 1]!)) * WORLD_SCALE,
-        value: 1,
-      })
+      const offset = (i / 2) * 3
+
+      points[offset] = (mercX(geo[i]!) - minMercX) * WORLD_SCALE
+      points[offset + 1] = (maxMercY - mercY(geo[i + 1]!)) * WORLD_SCALE
+      points[offset + 2] = 1
     }
 
     // Zero viewport-specific configuration: the layer tracks its
@@ -262,7 +263,7 @@ async function rebuild() {
       maxIntensity: 'auto',
       worker: worker.value,
     })
-    heatmap.setPoints(points)
+    heatmap.setRaw(points)
     ;(heatmap as never as { position: { set: (x: number, y: number) => void } }).position.set(
       -worldWidth / 2,
       -worldHeight / 2,
@@ -321,10 +322,12 @@ async function rebuild() {
         stats.rotation = Math.round((viewport.rotation * 180) / Math.PI)
       }
     })
+    const unbindTickerVisibility = bindTickerVisibility(el, app.ticker)
 
     loading.value = false
 
     cleanup = () => {
+      unbindTickerVisibility()
       app.ticker.stop()
       // NOTE: do not pass `true` here — that releases pixi's global resource
       // pools (shared batch pool etc.) and crashes any other live pixi app on

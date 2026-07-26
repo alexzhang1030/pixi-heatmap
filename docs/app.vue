@@ -72,11 +72,14 @@ declare const app: Application
 declare const worldPoints: { x: number; y: number; value?: number }[]
 // ---cut---
 import { Viewport } from 'pixi-viewport'
+const WORLD_SCALE = 1 / 50 // 1 world unit = 50 projected meters
+const worldWidth = 41_000 * WORLD_SCALE
+const worldHeight = 40_000 * WORLD_SCALE
 const viewport = new Viewport({
   screenWidth: app.screen.width,
   screenHeight: app.screen.height,
-  worldWidth: 41_000, // meters (EPSG:3857, re-origined to the data)
-  worldHeight: 40_000,
+  worldWidth,
+  worldHeight,
   passiveWheel: false, // let the map own ctrl+scroll, page keeps plain scroll
   events: app.renderer.events,
 })
@@ -85,38 +88,45 @@ viewport
   .drag({ mouseButtons: 'middle' }) // touch pan still works
   .pinch()
   .wheel({ keyToPress: ['ControlLeft', 'MetaLeft'], trackpadPinch: true })
-  .clampZoom({ minScale: 0.01, maxScale: 1.4 })
+  .clampZoom({ minScale: 0.5, maxScale: 80 })
 
-// width/height are the world size; points use world coordinates
-const heatmap = new HeatmapLayer({ width: 41_000, height: 40_000, radius: 22 })
-heatmap.setPoints(worldPoints)
+// Keep the shared world in a GPU-friendly texture range.
+const scaledPoints = worldPoints.map((point) => ({
+  x: point.x * WORLD_SCALE,
+  y: point.y * WORLD_SCALE,
+  value: point.value,
+}))
+const heatmap = new HeatmapLayer({ width: worldWidth, height: worldHeight, radius: 22 })
+heatmap.setPoints(scaledPoints)
 viewport.addChild(heatmap)
 
-// That's it — no setZoom() calls, no event wiring. The layer follows
-// the viewport's pan, zoom and rotation through its worldTransform.
+// The layer follows pan, zoom and rotation through its worldTransform.
 app.ticker.add(() => heatmap.update(app.renderer))`
 
 const realworldCode = `import { HeatmapLayer } from 'pixi-heatmap'
 
 declare const heatmap: HeatmapLayer
-declare const heatmapWidth: number
-declare const heatmapHeight: number
-
 // NYC taxi pickups: 150k little-endian f32 triples (nx, ny, value) in [0, 1],
 // pre-projected with a cos(latitude) aspect fix — see scripts/build-datasets.py
 // ---cut---
-const buf = await fetch('/data/nyc-taxi.bin').then((r) => r.arrayBuffer())
-const data = new Float32Array(buf)
+const [buf, meta] = await Promise.all([
+  fetch('/data/nyc-taxi.bin').then((r) => r.arrayBuffer()),
+  fetch('/data/nyc-taxi.json').then((r) => r.json() as Promise<{ aspect: [number, number] }>),
+])
+const raw = new Float32Array(buf)
+const points = new Float32Array(raw.length)
+const world = { width: 1600, height: 1000 }
+const [aspectWidth, aspectHeight] = meta.aspect
+const scale = Math.min(world.width / aspectWidth, world.height / aspectHeight)
+const offsetX = (world.width - aspectWidth * scale) / 2
+const offsetY = (world.height - aspectHeight * scale) / 2
 
-const points = []
-for (let i = 0; i < data.length; i += 3) {
-  points.push({
-    x: data[i]! * heatmapWidth,
-    y: data[i + 1]! * heatmapHeight,
-    value: data[i + 2]!,
-  })
+for (let i = 0; i < raw.length; i += 3) {
+  points[i] = offsetX + raw[i]! * aspectWidth * scale
+  points[i + 1] = offsetY + raw[i + 1]! * aspectHeight * scale
+  points[i + 2] = raw[i + 2]!
 }
-heatmap.setPoints(points) // 150k points, one call`
+heatmap.setRaw(points) // 150k points, one typed-array upload`
 </script>
 
 <template>
@@ -283,7 +293,7 @@ heatmap.setPoints(points) // 150k points, one call`
           <ApiEntry name="gradient" type="Record<number, string>" default-value="blue → red ramp">
             Color ramp stops as offset → color, from 0 (cold) to 1 (hot).
           </ApiEntry>
-          <ApiEntry name="maxIntensity" type="number | 'auto'" default-value="'auto'">
+          <ApiEntry name="maxIntensity" type="number | 'auto'" default-value="10">
             Intensity mapped to the top of the ramp; <code class="font-mono text-[13px]">'auto'</code> fits it to the data.
           </ApiEntry>
           <ApiEntry name="resolution" type="number | 'adaptive'" default-value="'adaptive'">
@@ -310,6 +320,10 @@ heatmap.setPoints(points) // 150k points, one call`
         <div class="mt-2 divide-y divide-neutral-100 dark:divide-neutral-800/70">
           <ApiEntry name="setPoints(points)" type="(points: HeatmapPoint[]) => void">
             Replace the dataset; each point is <code class="font-mono text-[13px]">{ x, y, value? }</code>.
+          </ApiEntry>
+          <ApiEntry name="setRaw(points, count?)" type="(points: Float32Array, count?: number) => void">
+            Replace the dataset from interleaved <code class="font-mono text-[13px]">(x, y, weight)</code>
+            triples; this path keeps binary and streaming inputs allocation-light.
           </ApiEntry>
           <ApiEntry name="addPoint(point)" type="(point: HeatmapPoint) => void">
             Append a single point without replacing the dataset.
