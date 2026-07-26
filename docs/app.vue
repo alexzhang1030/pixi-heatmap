@@ -179,7 +179,7 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
           <a href="#examples" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Examples</a>
           <a href="#api" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
           <a
-            href="https://github.com/hyfdev/pixi-heatmap"
+            href="https://github.com/alexzhang1030/pixi-heatmap"
             target="_blank"
             rel="noopener"
             class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
