@@ -20,7 +20,14 @@ if (scope) {
 
     const points = new Float32Array(job.points)
     const out = new Float32Array(job.out)
-    const count = aggregatePoints(points, job.count, job.cellSize, out, scratch)
+    const count = aggregatePoints(
+      points,
+      job.count,
+      job.cellSize,
+      out,
+      scratch,
+      { width: job.width, height: job.height },
+    )
 
     const result: AggregateResult = {
       type: "result",

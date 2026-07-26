@@ -10,8 +10,28 @@ export interface AggregationScratch {
   slot: Int32Array
   sum: Float32Array
   stamp: Int32Array
+  denseSlot: Int32Array
+  denseSum: Float32Array
   generation: number
 }
+
+export interface AggregationBounds {
+  width: number
+  height: number
+  minX?: number
+  minY?: number
+}
+
+interface DenseLayout {
+  minCellX: number
+  minCellY: number
+  columns: number
+  rows: number
+  cells: number
+}
+
+const MAX_DENSE_CELLS = 4 * 1024 * 1024
+const MAX_DENSE_CELLS_PER_POINT = 24
 
 function nextPowerOfTwo(value: number): number {
   const target = Math.max(1, Math.ceil(value))
@@ -24,6 +44,7 @@ function nextPowerOfTwo(value: number): number {
 
 export function createAggregationScratch(tableSize = 4096): AggregationScratch {
   const size = nextPowerOfTwo(tableSize)
+  const denseBuffer = new ArrayBuffer(0)
 
   return {
     cellX: new Int32Array(size),
@@ -31,8 +52,62 @@ export function createAggregationScratch(tableSize = 4096): AggregationScratch {
     slot: new Int32Array(size),
     sum: new Float32Array(size),
     stamp: new Int32Array(size),
+    denseSlot: new Int32Array(denseBuffer),
+    denseSum: new Float32Array(denseBuffer),
     generation: 0,
   }
+}
+
+function getDenseLayout(
+  bounds: AggregationBounds | undefined,
+  cellSize: number,
+  count: number,
+): DenseLayout | null {
+  if (
+    !bounds ||
+    count <= 0 ||
+    !Number.isFinite(cellSize) ||
+    cellSize <= 0 ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width < 0 ||
+    bounds.height < 0
+  ) {
+    return null
+  }
+
+  const minX = bounds.minX ?? 0
+  const minY = bounds.minY ?? 0
+  const minCellX = Math.floor(minX / cellSize)
+  const minCellY = Math.floor(minY / cellSize)
+  const maxCellX = Math.floor((minX + bounds.width) / cellSize)
+  const maxCellY = Math.floor((minY + bounds.height) / cellSize)
+  const columns = maxCellX - minCellX + 1
+  const rows = maxCellY - minCellY + 1
+  const cells = columns * rows
+
+  if (
+    !Number.isSafeInteger(cells) ||
+    cells <= 0 ||
+    cells > MAX_DENSE_CELLS ||
+    cells > Math.max(4096, count * MAX_DENSE_CELLS_PER_POINT)
+  ) {
+    return null
+  }
+
+  return { minCellX, minCellY, columns, rows, cells }
+}
+
+function ensureDenseCapacity(
+  scratch: AggregationScratch,
+  cells: number,
+): void {
+  if (scratch.denseSlot.length >= cells) return
+
+  const buffer = new ArrayBuffer(nextPowerOfTwo(cells) * 4)
+
+  scratch.denseSlot = new Int32Array(buffer)
+  scratch.denseSum = new Float32Array(buffer)
 }
 
 function ensureScratchCapacity(
@@ -69,6 +144,92 @@ function hashCell(cx: number, cy: number): number {
  * @returns number of output points
  */
 export function aggregatePoints(
+  data: Float32Array,
+  count: number,
+  cellSize: number,
+  out: Float32Array,
+  scratch: AggregationScratch,
+  bounds?: AggregationBounds,
+): number {
+  const layout = getDenseLayout(bounds, cellSize, count)
+
+  if (layout) {
+    const denseCount = aggregatePointsDense(
+      data,
+      count,
+      cellSize,
+      out,
+      scratch,
+      layout,
+    )
+
+    if (denseCount !== null) return denseCount
+  }
+
+  return aggregatePointsHash(data, count, cellSize, out, scratch)
+}
+
+function aggregatePointsDense(
+  data: Float32Array,
+  count: number,
+  cellSize: number,
+  out: Float32Array,
+  scratch: AggregationScratch,
+  layout: DenseLayout,
+): number | null {
+  ensureDenseCapacity(scratch, layout.cells)
+
+  const grid = scratch.denseSlot
+
+  grid.fill(0, 0, layout.cells)
+
+  const invCell = 1 / cellSize
+  let outCount = 0
+
+  for (let i = 0; i < count; i++) {
+    const offset = i * 3
+    const x = data[offset]!
+    const y = data[offset + 1]!
+    const w = data[offset + 2]!
+    const gridX = Math.floor(x * invCell) - layout.minCellX
+    const gridY = Math.floor(y * invCell) - layout.minCellY
+
+    if (
+      gridX < 0 ||
+      gridX >= layout.columns ||
+      gridY < 0 ||
+      gridY >= layout.rows
+    ) {
+      return null
+    }
+
+    const index = gridY * layout.columns + gridX
+    const encodedSlot = grid[index]!
+
+    if (encodedSlot === 0) {
+      grid[index] = outCount + 1
+
+      const outOffset = outCount * 3
+
+      out[outOffset] = x * w
+      out[outOffset + 1] = y * w
+      out[outOffset + 2] = w
+      outCount++
+    } else {
+      const outOffset = (encodedSlot - 1) * 3
+
+      out[outOffset] = out[outOffset]! + x * w
+      out[outOffset + 1] = out[outOffset + 1]! + y * w
+      out[outOffset + 2] = out[outOffset + 2]! + w
+    }
+  }
+
+  finalizeCentroids(out, outCount)
+
+  return outCount
+}
+
+function aggregatePointsHash(
   data: Float32Array,
   count: number,
   cellSize: number,
@@ -122,6 +283,12 @@ export function aggregatePoints(
     }
   }
 
+  finalizeCentroids(out, outCount)
+
+  return outCount
+}
+
+function finalizeCentroids(out: Float32Array, outCount: number): void {
   for (let i = 0; i < outCount; i++) {
     const offset = i * 3
     const w = out[offset + 2]!
@@ -131,8 +298,6 @@ export function aggregatePoints(
       out[offset + 1] = out[offset + 1]! / w
     }
   }
-
-  return outCount
 }
 
 /**
@@ -178,9 +343,105 @@ export function estimateMaxIntensity(
   count: number,
   radius: number,
   scratch: AggregationScratch,
+  bounds?: AggregationBounds,
 ): number {
   if (count === 0) return 1
 
+  const cellSize = Math.max(1e-6, radius) / ESTIMATE_WINDOW
+  const layout = getDenseLayout(bounds, cellSize, count)
+
+  if (layout) {
+    const denseMax = estimateMaxIntensityDense(
+      data,
+      count,
+      cellSize,
+      scratch,
+      layout,
+    )
+
+    if (denseMax !== null) return denseMax
+  }
+
+  return estimateMaxIntensityHash(data, count, radius, scratch)
+}
+
+function estimateMaxIntensityDense(
+  data: Float32Array,
+  count: number,
+  cellSize: number,
+  scratch: AggregationScratch,
+  layout: DenseLayout,
+): number | null {
+  ensureDenseCapacity(scratch, layout.cells)
+
+  const grid = scratch.denseSum
+
+  grid.fill(0, 0, layout.cells)
+
+  const invCell = 1 / cellSize
+
+  for (let i = 0; i < count; i++) {
+    const offset = i * 3
+    const gridX = Math.floor(data[offset]! * invCell) - layout.minCellX
+    const gridY = Math.floor(data[offset + 1]! * invCell) - layout.minCellY
+
+    if (
+      gridX < 0 ||
+      gridX >= layout.columns ||
+      gridY < 0 ||
+      gridY >= layout.rows
+    ) {
+      return null
+    }
+
+    const index = gridY * layout.columns + gridX
+
+    grid[index] = grid[index]! + data[offset + 2]!
+  }
+
+  const tapSize = ESTIMATE_WINDOW * 2 + 1
+  let max = 0
+
+  for (let gridY = 0; gridY < layout.rows; gridY++) {
+    for (let gridX = 0; gridX < layout.columns; gridX++) {
+      if (grid[gridY * layout.columns + gridX] === 0) continue
+
+      let total = 0
+
+      for (let dx = -ESTIMATE_WINDOW; dx <= ESTIMATE_WINDOW; dx++) {
+        const neighborX = gridX + dx
+
+        if (neighborX < 0 || neighborX >= layout.columns) continue
+
+        for (let dy = -ESTIMATE_WINDOW; dy <= ESTIMATE_WINDOW; dy++) {
+          const neighborY = gridY + dy
+
+          if (neighborY < 0 || neighborY >= layout.rows) continue
+
+          const tap =
+            ESTIMATE_TAPS[
+              (dx + ESTIMATE_WINDOW) * tapSize + (dy + ESTIMATE_WINDOW)
+            ]!
+
+          if (tap === 0) continue
+
+          total += grid[neighborY * layout.columns + neighborX]! * tap
+        }
+      }
+
+      if (total > max) max = total
+    }
+  }
+
+  return Math.max(1, max)
+}
+
+function estimateMaxIntensityHash(
+  data: Float32Array,
+  count: number,
+  radius: number,
+  scratch: AggregationScratch,
+): number {
   ensureScratchCapacity(scratch, count)
 
   const { cellX, cellY, sum, stamp } = scratch

@@ -41,6 +41,8 @@ function makeJob(end: number, epoch = 0): AggregateJobInput {
     data: new Float32Array(end * 3).fill(1),
     count: end,
     cellSize: 8,
+    width: 100,
+    height: 100,
     end,
     epoch,
   }

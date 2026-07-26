@@ -10,14 +10,18 @@ export class PointStore {
   data: Float32Array
   count = 0
 
+  private readonly _minimumCapacity: number
   private _bornFrames: Uint32Array
   private _dirtyMin = -1
   private _dirtyMax = -1
   private _appendOnly = false
 
   constructor(capacity = 1024) {
-    this.data = new Float32Array(capacity * FLOATS_PER_POINT)
-    this._bornFrames = new Uint32Array(capacity)
+    this._minimumCapacity = Math.max(1, Math.ceil(capacity))
+    this.data = new Float32Array(
+      this._minimumCapacity * FLOATS_PER_POINT,
+    )
+    this._bornFrames = new Uint32Array(this._minimumCapacity)
   }
 
   get capacity(): number {
@@ -47,7 +51,7 @@ export class PointStore {
   }
 
   setPoints(points: HeatmapPoint[], bornFrame = 0): void {
-    this._ensureCapacity(points.length)
+    this._prepareReplacementCapacity(points.length)
     this.count = points.length
 
     const data = this.data
@@ -69,7 +73,17 @@ export class PointStore {
 
   /** Writes a batch of raw (x, y, weight) triples without allocating. */
   setRaw(source: Float32Array, count: number, bornFrame = 0): void {
-    this._ensureCapacity(count)
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count * FLOATS_PER_POINT > source.length
+    ) {
+      throw new RangeError(
+        "count must be a non-negative integer within the source length",
+      )
+    }
+
+    this._prepareReplacementCapacity(count)
     this.data.set(source.subarray(0, count * FLOATS_PER_POINT))
     this._bornFrames.fill(bornFrame, 0, count)
     this.count = count
@@ -147,6 +161,7 @@ export class PointStore {
     this._dirtyMin = -1
     this._dirtyMax = -1
     this._appendOnly = false
+    this._shrinkRetainingData(writeIndex)
 
     return previousCount - writeIndex
   }
@@ -166,7 +181,7 @@ export class PointStore {
   private _ensureCapacity(required: number): void {
     if (required <= this.capacity) return
 
-    let capacity = this.capacity
+    let capacity = Math.max(1, this.capacity)
 
     while (capacity < required) capacity *= 2
 
@@ -177,5 +192,51 @@ export class PointStore {
     bornFrames.set(this._bornFrames.subarray(0, this.count))
     this.data = data
     this._bornFrames = bornFrames
+  }
+
+  private _prepareReplacementCapacity(required: number): void {
+    if (required > this.capacity) {
+      this._ensureCapacity(required)
+
+      return
+    }
+
+    if (
+      this.capacity <=
+      Math.max(this._minimumCapacity, required * 4)
+    ) {
+      return
+    }
+
+    const capacity = this._replacementCapacity(required)
+
+    this.data = new Float32Array(capacity * FLOATS_PER_POINT)
+    this._bornFrames = new Uint32Array(capacity)
+  }
+
+  private _shrinkRetainingData(required: number): void {
+    if (
+      this.capacity <=
+      Math.max(this._minimumCapacity, required * 4)
+    ) {
+      return
+    }
+
+    const capacity = this._replacementCapacity(required)
+    const data = new Float32Array(capacity * FLOATS_PER_POINT)
+    const bornFrames = new Uint32Array(capacity)
+
+    data.set(this.data.subarray(0, required * FLOATS_PER_POINT))
+    bornFrames.set(this._bornFrames.subarray(0, required))
+    this.data = data
+    this._bornFrames = bornFrames
+  }
+
+  private _replacementCapacity(required: number): number {
+    let capacity = this._minimumCapacity
+
+    while (capacity < required) capacity *= 2
+
+    return capacity
   }
 }

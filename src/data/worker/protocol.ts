@@ -7,6 +7,8 @@ export interface AggregateJob {
   out: ArrayBuffer
   count: number
   cellSize: number
+  width: number
+  height: number
 }
 
 export interface AggregateResult {

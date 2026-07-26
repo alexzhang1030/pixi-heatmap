@@ -175,10 +175,21 @@ export class IntensityPass {
 
   /** Hides the staged slots after the render that consumed them. */
   commitStaging(): void {
+    const used = this._stagingCursor
+
     for (const slot of this._stagingSlots) {
       slot.mesh.renderable = false
     }
     this._stagingCursor = 0
+
+    if (
+      this._stagingSlots.length >
+      Math.max(used * 2, used + 16)
+    ) {
+      this._trimStagingSlots(used + 4)
+    } else if (used === 0) {
+      this._trimStagingSlots(0)
+    }
   }
 
   destroy(): void {
@@ -247,6 +258,15 @@ export class IntensityPass {
       Math.ceil(count / INSTANCE_CHUNK_SIZE),
     )
 
+    if (needed === 0) {
+      this._trimChunks(0)
+    } else if (
+      this._chunks.length >
+      Math.max(needed * 2, needed + 16)
+    ) {
+      this._trimChunks(needed + 4)
+    }
+
     while (this._chunks.length < needed) {
       const buffer = new Buffer({
         data: new Float32Array(INSTANCE_CHUNK_SIZE * FLOATS_PER_INSTANCE),
@@ -291,6 +311,28 @@ export class IntensityPass {
 
       chunk.mesh.renderable = chunkCount > 0
       chunk.mesh.geometry.instanceCount = Math.max(0, chunkCount)
+    }
+  }
+
+  private _trimChunks(keep: number): void {
+    const retired = this._chunks.splice(keep)
+
+    for (const chunk of retired) {
+      this.root.removeChild(chunk.mesh)
+      chunk.mesh.geometry.destroy(false)
+      chunk.buffer.destroy()
+      chunk.mesh.destroy()
+    }
+  }
+
+  private _trimStagingSlots(keep: number): void {
+    const retired = this._stagingSlots.splice(keep)
+
+    for (const slot of retired) {
+      this.stagingRoot.removeChild(slot.mesh)
+      slot.mesh.geometry.destroy(false)
+      slot.buffer.destroy()
+      slot.mesh.destroy()
     }
   }
 }

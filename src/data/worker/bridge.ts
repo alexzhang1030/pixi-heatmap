@@ -13,6 +13,8 @@ export interface AggregateJobInput {
   data: Float32Array
   count: number
   cellSize: number
+  width: number
+  height: number
   /** store.count covered by this job — the tail cursor it advances to. */
   end: number
   /** Layer epoch at send time; stale-epoch results are dropped downstream. */
@@ -126,6 +128,8 @@ export class WorkerAggregator {
       out: outBuffer,
       count: job.count,
       cellSize: job.cellSize,
+      width: job.width,
+      height: job.height,
     }
 
     try {

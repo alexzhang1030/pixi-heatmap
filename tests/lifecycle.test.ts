@@ -146,6 +146,41 @@ describe("HeatmapLayer lifecycle", () => {
     layer.destroy()
   })
 
+  it("accepts interleaved typed points without object projection", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+    })
+
+    layer.setRaw(new Float32Array([10, 20, 2, 30, 40, 3]), 2)
+    layer.update(stubRenderer)
+
+    expect(masterWeights(layer)).toEqual([2, 3])
+    layer.destroy()
+  })
+
+  it("releases excess CPU and GPU capacity after a large replacement", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+    })
+
+    layer.setRaw(new Float32Array(150_000 * 3), 150_000)
+    layer.update(stubRenderer)
+    layer.setRaw(new Float32Array(1_000 * 3), 1_000)
+    layer.update(stubRenderer)
+
+    const intensity = Reflect.get(layer, "_intensity") as object
+    const chunks = Reflect.get(intensity, "_chunks") as unknown[]
+    const store = Reflect.get(layer, "_store") as { capacity: number }
+
+    expect(chunks.length).toBeLessThanOrEqual(6)
+    expect(store.capacity).toBeLessThanOrEqual(4_096)
+    layer.destroy()
+  })
+
   it("rebuilds a decayed field at its current effective weight", () => {
     const layer = new HeatmapLayer({
       width: 100,

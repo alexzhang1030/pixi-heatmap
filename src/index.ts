@@ -17,7 +17,10 @@ export { DEFAULT_GRADIENT } from "./types"
 
 export type { AdaptiveResolutionOptions } from "./adaptive"
 export type { ColorizeFilterOptions } from "./ColorizeFilter"
-export type { AggregationScratch } from "./data/aggregate"
+export type {
+  AggregationBounds,
+  AggregationScratch,
+} from "./data/aggregate"
 export type {
   HeatmapAggregationMode,
   HeatmapGradient,

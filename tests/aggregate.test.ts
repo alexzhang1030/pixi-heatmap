@@ -27,6 +27,69 @@ describe("aggregatePoints", () => {
     expect(aggregatePoints(input, 3, 1, out, scratch)).toBe(3)
   })
 
+  it("matches the hash result exactly on a bounded dense grid", () => {
+    const count = 10_000
+    const input = new Float32Array(count * 3)
+
+    for (let i = 0; i < count; i++) {
+      input[i * 3] = (i * 37) % 1600
+      input[i * 3 + 1] = (i * 53) % 1000
+      input[i * 3 + 2] = (i % 7) + 1
+    }
+
+    const hashOut = new Float32Array(input.length)
+    const denseOut = new Float32Array(input.length)
+    const hashScratch = createAggregationScratch()
+    const denseScratch = createAggregationScratch()
+    const hashCount = aggregatePoints(input, count, 6, hashOut, hashScratch)
+    const denseCount = aggregatePoints(
+      input,
+      count,
+      6,
+      denseOut,
+      denseScratch,
+      { width: 1600, height: 1000 },
+    )
+
+    expect(denseCount).toBe(hashCount)
+    expect(Array.from(denseOut.subarray(0, denseCount * 3))).toEqual(
+      Array.from(hashOut.subarray(0, hashCount * 3)),
+    )
+    expect(denseScratch.denseSlot.length).toBeGreaterThan(40_000)
+    expect(denseScratch.slot.length).toBe(4096)
+  })
+
+  it("falls back to the hash path when a point lies outside the bounds", () => {
+    const input = new Float32Array([
+      2, 3, 1,
+      5, 6, 2,
+      -1, 7, 3,
+      20, 10, 4,
+    ])
+    const expected = new Float32Array(input.length)
+    const actual = new Float32Array(input.length)
+    const expectedCount = aggregatePoints(
+      input,
+      4,
+      4,
+      expected,
+      createAggregationScratch(),
+    )
+    const actualCount = aggregatePoints(
+      input,
+      4,
+      4,
+      actual,
+      createAggregationScratch(),
+      { width: 20, height: 10 },
+    )
+
+    expect(actualCount).toBe(expectedCount)
+    expect(Array.from(actual.subarray(0, actualCount * 3))).toEqual(
+      Array.from(expected.subarray(0, expectedCount * 3)),
+    )
+  })
+
   it("conserves total weight", () => {
     const scratch = createAggregationScratch()
     const input = new Float32Array(300 * 3)
@@ -142,5 +205,32 @@ describe("estimateMaxIntensity", () => {
     const scratch = createAggregationScratch()
 
     expect(estimateMaxIntensity(new Float32Array(0), 0, 10, scratch)).toBe(1)
+  })
+
+  it("matches the hash peak estimate exactly on a bounded grid", () => {
+    const count = 12_000
+    const input = new Float32Array(count * 3)
+
+    for (let i = 0; i < count; i++) {
+      input[i * 3] = (i * 31) % 1600
+      input[i * 3 + 1] = (i * 43) % 1000
+      input[i * 3 + 2] = (i % 5) + 0.5
+    }
+
+    const expected = estimateMaxIntensity(
+      input,
+      count,
+      24,
+      createAggregationScratch(),
+    )
+    const scratch = createAggregationScratch()
+    const actual = estimateMaxIntensity(input, count, 24, scratch, {
+      width: 1600,
+      height: 1000,
+    })
+
+    expect(actual).toBe(expected)
+    expect(scratch.denseSlot.length).toBeGreaterThan(40_000)
+    expect(scratch.slot.length).toBe(4096)
   })
 })

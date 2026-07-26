@@ -90,6 +90,15 @@ describe("PointStore", () => {
     expect(store.dirtyMax).toBe(1)
   })
 
+  it("validates the typed point count", () => {
+    const store = new PointStore(8)
+    const raw = new Float32Array([1, 2, 3])
+
+    expect(() => store.setRaw(raw, 2)).toThrow(RangeError)
+    expect(() => store.setRaw(raw, -1)).toThrow(RangeError)
+    expect(() => store.setRaw(raw, 0.5)).toThrow(RangeError)
+  })
+
   it("appendOnly tracks whether the dirty epoch is pure tail appends", () => {
     const store = new PointStore(8)
 

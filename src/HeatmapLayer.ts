@@ -17,7 +17,7 @@ import { IntensityPass, INSTANCE_CHUNK_SIZE } from "./intensity/IntensityPass"
 import { resolveOptions } from "./types"
 import { ensureWebgpuPipelineFormats } from "./webgpu-pipeline-format"
 
-import type { AggregationScratch } from "./data/aggregate"
+import type { AggregationBounds, AggregationScratch } from "./data/aggregate"
 import type {
   HeatmapGradient,
   HeatmapLayerOptions,
@@ -74,6 +74,7 @@ export class HeatmapLayer extends Container {
   private readonly _frame = new Container({ label: "heatmap-frame" })
   private readonly _lutData = new Uint8ClampedArray(LUT_SIZE * 4)
   private readonly _scratch: AggregationScratch = createAggregationScratch()
+  private readonly _aggregationBounds: AggregationBounds
   private _aggregator: WorkerAggregator | null = null
   private _workerFailed = false
   private _decayPass: DecayPass | null = null
@@ -135,6 +136,10 @@ export class HeatmapLayer extends Container {
     this._aggregationCellSizeFollowsRadius =
       options.aggregationCellSize === undefined
     this._options = resolveOptions(options)
+    this._aggregationBounds = {
+      width: this._options.width,
+      height: this._options.height,
+    }
     this._maxIntensity =
       typeof this._options.maxIntensity === "number"
         ? this._options.maxIntensity
@@ -212,6 +217,20 @@ export class HeatmapLayer extends Container {
     this._resetAggregationSync()
     this._fullSplatNeeded = true
     if (points.length === 0) this._prepareEmptyField()
+  }
+
+  /**
+   * Replaces the dataset from interleaved `(x, y, weight)` triples. This is
+   * the allocation-light path for binary datasets and high-volume updates.
+   */
+  setRaw(
+    points: Float32Array,
+    count: number = Math.floor(points.length / 3),
+  ): void {
+    this._store.setRaw(points, count, this._decayFrame)
+    this._resetAggregationSync()
+    this._fullSplatNeeded = true
+    if (count === 0) this._prepareEmptyField()
   }
 
   addPoint(point: HeatmapPoint): void {
@@ -384,6 +403,8 @@ export class HeatmapLayer extends Container {
 
     this._options.width = width
     this._options.height = height
+    this._aggregationBounds.width = width
+    this._aggregationBounds.height = height
     this._resizeTargets()
     this._fullSplatNeeded = true
   }
@@ -664,6 +685,7 @@ export class HeatmapLayer extends Container {
       this._options.aggregationCellSize,
       this._aggOut,
       this._scratch,
+      this._aggregationBounds,
     )
 
     this._pendingSplats.push({
@@ -704,6 +726,7 @@ export class HeatmapLayer extends Container {
         this._options.aggregationCellSize,
         this._aggOut,
         this._scratch,
+        this._aggregationBounds,
       )
       data = this._aggOut
     }
@@ -784,9 +807,8 @@ export class HeatmapLayer extends Container {
     if (this._aggregator) {
       // The factory runs at send time (a queued pending job may run several
       // frames after submission): it reads the CURRENT tail cursor and
-      // copies the store slice, so the job is self-contained — immune to
-      // store buffer reallocation and to double-covering a tail that an
-      // in-flight job already aggregated.
+      // exposes the current store slice to WorkerAggregator, which copies it
+      // once into a transferable buffer before returning from submit.
       const makeJob = () => {
         const jobStart = append ? this._aggTailStart : 0
         const count = this._store.count - jobStart
@@ -794,9 +816,14 @@ export class HeatmapLayer extends Container {
         if (count <= 0) return null
 
         return {
-          data: this._store.data.slice(jobStart * 3, (jobStart + count) * 3),
+          data: this._store.data.subarray(
+            jobStart * 3,
+            (jobStart + count) * 3,
+          ),
           count,
           cellSize: aggregationCellSize,
+          width: this._options.width,
+          height: this._options.height,
           end: this._store.count,
           epoch: this._epoch,
         }
@@ -837,6 +864,7 @@ export class HeatmapLayer extends Container {
       aggregationCellSize,
       this._aggOut,
       this._scratch,
+      this._aggregationBounds,
     )
 
     const end = this._store.count
@@ -950,7 +978,13 @@ export class HeatmapLayer extends Container {
 
     this._lastAutoMaxEstimate = performance.now()
     this._applyMaxIntensity(
-      estimateMaxIntensity(data, count, this._intensity.radius, this._scratch),
+      estimateMaxIntensity(
+        data,
+        count,
+        this._intensity.radius,
+        this._scratch,
+        this._aggregationBounds,
+      ),
     )
   }
 
