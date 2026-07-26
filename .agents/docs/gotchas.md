@@ -30,6 +30,10 @@ Nuxt 4.5 currently reaches `brace-expansion@2.1.2` through `nitropack → archiv
 
 The docs page runs several independent Pixi applications: `window.__playground` owns the Playground, `window.__hm` owns the viewport map, and `window.__earth` owns the billion-point demo. Browser checks scope controls and stats to the matching section, then wait for the hook's `backend` or `mode` to confirm an asynchronous rebuild. A page-wide first-button query paired with `window.__hm` once made a claimed Playground WebGPU check exercise the WebGL viewport app.
 
+## Pixi's WebGPU declarations overlap TypeScript 6 and 7
+
+PixiJS 8.19 depends on `@webgpu/types`, while TypeScript 6 and 7 also ship WebGPU globals in `lib.dom`; a consumer with full dependency declaration checking sees duplicate `GPU*` identifiers before reaching pixi-heatmap's declarations. TypeScript 5.9 validates the published tarball with full library checks. TypeScript 6/7 projects use `skipLibCheck: true`, matching this repository's `tsconfig.json`, until Pixi's declaration dependency converges with the built-in DOM types.
+
 ## Headless-Chrome GPU readback lies
 
 - `extract.pixels` on an `rgba16float` RT or a WebGPU canvas returns all zeros (compositor/readback paths), even when the render is correct. Verify output via `extract.base64` → decode through an `Image` + 2d canvas instead.

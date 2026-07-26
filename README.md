@@ -102,6 +102,10 @@ Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1).
 `setRaw` accepts allocation-light interleaved `(x, y, weight)` triples.
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 
+## TypeScript compatibility
+
+TypeScript 5 checks the published declarations directly. With TypeScript 6 or 7, enable `"skipLibCheck": true`; PixiJS 8.19 still installs `@webgpu/types` while those TypeScript releases also provide WebGPU globals in `lib.dom`.
+
 ## Performance
 
 Measured in the docs playground (M-series MacBook, 1080p-ish canvas, 500k points, aggregation + worker on): **120 fps (display-capped), ≤ 0.5 ms main-thread update per frame**, identical behavior on WebGL and WebGPU.
