@@ -55,6 +55,7 @@ function detectAccumulationFormat(renderer: Renderer): AccumulationFormat {
 
 export class HeatmapLayer extends Container {
   private _options: ResolvedHeatmapLayerOptions
+  private readonly _aggregationCellSizeFollowsRadius: boolean
   private readonly _store = new PointStore()
   private readonly _intensity: IntensityPass
   private readonly _filter: ColorizeFilter
@@ -125,6 +126,8 @@ export class HeatmapLayer extends Container {
 
   constructor(options: HeatmapLayerOptions) {
     super()
+    this._aggregationCellSizeFollowsRadius =
+      options.aggregationCellSize === undefined
     this._options = resolveOptions(options)
     this._maxIntensity =
       typeof this._options.maxIntensity === "number"
@@ -174,6 +177,16 @@ export class HeatmapLayer extends Container {
     return this._options.radius
   }
 
+  /** Aggregation grid size currently applied to the source data. */
+  get aggregationCellSize(): number {
+    return this._options.aggregationCellSize
+  }
+
+  /** Numeric normalization domain currently applied by the colorize pass. */
+  get maxIntensity(): number {
+    return this._maxIntensity
+  }
+
   get zoom(): number {
     return this._zoom
   }
@@ -191,6 +204,7 @@ export class HeatmapLayer extends Container {
   setPoints(points: HeatmapPoint[]): void {
     this._store.setPoints(points)
     this._resetAggregationSync()
+    if (points.length === 0) this._prepareEmptyField()
   }
 
   addPoint(point: HeatmapPoint): void {
@@ -200,7 +214,15 @@ export class HeatmapLayer extends Container {
   clear(): void {
     this._store.clear()
     this._resetAggregationSync()
+    this._prepareEmptyField()
+  }
+
+  private _prepareEmptyField(): void {
+    this._intensity.clear()
+    this._incrementalMin = -1
+    this._incrementalMax = -1
     this._fullSplatNeeded = true
+    if (this._options.maxIntensity === "auto") this._applyMaxIntensity(1)
   }
 
   /**
@@ -306,8 +328,18 @@ export class HeatmapLayer extends Container {
     const previousRadius = this._intensity.radius
 
     this._options.radius = radius
+    if (this._aggregationCellSizeFollowsRadius) {
+      this._options.aggregationCellSize = Math.max(1, radius / 4)
+    }
     this._syncRadius()
+    this._lastZoomChangeAt = performance.now()
     this._rescaleAutoMaxForRadius(previousRadius)
+    if (this._options.aggregation && this._store.count > 0) {
+      this._resetAggregationSync()
+      this._appendsSinceSync = true
+    } else {
+      this._updateAutoMaxThrottled()
+    }
     this._fullSplatNeeded = true
   }
 
@@ -326,6 +358,12 @@ export class HeatmapLayer extends Container {
 
     if (maxIntensity !== "auto") {
       this._applyMaxIntensity(maxIntensity)
+    } else if (this._options.aggregation && this._store.count > 0) {
+      this._resetAggregationSync()
+      this._appendsSinceSync = true
+      this._fullSplatNeeded = true
+    } else {
+      this._updateAutoMax()
     }
   }
 
@@ -454,6 +492,20 @@ export class HeatmapLayer extends Container {
       this._initTargets(renderer)
     }
 
+    // Trailing auto-max estimate: during a zoom stream the throttle in
+    // _setZoom defers re-estimation; once the zoom has settled for a beat,
+    // run it before a pending full splat can end this frame early. In the
+    // float format this only updates the filter's max uniform; in rgba8unorm
+    // it keeps the replacement splat on the same frame.
+    if (
+      this._autoMaxPending &&
+      performance.now() - this._lastZoomChangeAt > 150
+    ) {
+      this._autoMaxPending = false
+      this._lastAutoMaxEstimate = performance.now()
+      this._updateAutoMax()
+    }
+
     // Full re-splat: draws the master chunk buffers and replaces the whole
     // field, so it renders alone with clear:true. Skipping decay here is
     // not a behavior change — the old code ran decay first and then
@@ -485,19 +537,6 @@ export class HeatmapLayer extends Container {
       // here. Queued append splats (only reachable via the aggregation
       // branch above) land on a later frame.
       if (!this._fullSplatNeeded) return
-    }
-
-    // Trailing auto-max estimate: during a zoom stream the throttle in
-    // _setZoom defers re-estimation; once the zoom has settled for a beat,
-    // run it here. In the float format this only updates the filter's max
-    // uniform; in rgba8unorm it schedules one more re-splat.
-    if (
-      this._autoMaxPending &&
-      performance.now() - this._lastZoomChangeAt > 150
-    ) {
-      this._autoMaxPending = false
-      this._lastAutoMaxEstimate = performance.now()
-      this._updateAutoMax()
     }
 
     // Stage incremental work. Aggregation appends win over the raw dirty
@@ -616,7 +655,9 @@ export class HeatmapLayer extends Container {
       const worker = createHeatmapWorker()
 
       if (worker) {
-        this._aggregator = new WorkerAggregator(worker)
+        this._aggregator = new WorkerAggregator(worker, () =>
+          this._handleWorkerFailure(),
+        )
       } else {
         this._workerFailed = true
       }
@@ -746,6 +787,20 @@ export class HeatmapLayer extends Container {
     }
   }
 
+  private _handleWorkerFailure(): void {
+    const aggregator = this._aggregator
+
+    this._aggregator = null
+    this._workerFailed = true
+    aggregator?.dispose()
+    this._resetAggregationSync()
+
+    if (!this.destroyed && this._store.count > 0) {
+      this._appendsSinceSync = true
+      this._fullSplatNeeded = true
+    }
+  }
+
   private _updateAutoMaxThrottled(): void {
     if (this._options.maxIntensity !== "auto") return
 
@@ -777,6 +832,7 @@ export class HeatmapLayer extends Container {
   ): void {
     if (this._options.maxIntensity !== "auto") return
 
+    this._lastAutoMaxEstimate = performance.now()
     this._applyMaxIntensity(
       estimateMaxIntensity(data, count, this._intensity.radius, this._scratch),
     )

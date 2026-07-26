@@ -13,13 +13,24 @@ export interface AggregationScratch {
   generation: number
 }
 
+function nextPowerOfTwo(value: number): number {
+  const target = Math.max(1, Math.ceil(value))
+  let size = 1
+
+  while (size < target) size *= 2
+
+  return size
+}
+
 export function createAggregationScratch(tableSize = 4096): AggregationScratch {
+  const size = nextPowerOfTwo(tableSize)
+
   return {
-    cellX: new Int32Array(tableSize),
-    cellY: new Int32Array(tableSize),
-    slot: new Int32Array(tableSize),
-    sum: new Float32Array(tableSize),
-    stamp: new Int32Array(tableSize),
+    cellX: new Int32Array(size),
+    cellY: new Int32Array(size),
+    slot: new Int32Array(size),
+    sum: new Float32Array(size),
+    stamp: new Int32Array(size),
     generation: 0,
   }
 }
@@ -28,11 +39,13 @@ function ensureScratchCapacity(
   scratch: AggregationScratch,
   count: number,
 ): void {
-  if (count * 2 <= scratch.slot.length) return
+  const currentSize = scratch.slot.length
+  const validCurrentSize =
+    currentSize > 0 && (currentSize & (currentSize - 1)) === 0
 
-  let size = scratch.slot.length
+  if (validCurrentSize && count * 2 <= currentSize) return
 
-  while (size < count * 2) size *= 2
+  const size = nextPowerOfTwo(Math.max(currentSize, count * 2))
 
   scratch.cellX = new Int32Array(size)
   scratch.cellY = new Int32Array(size)

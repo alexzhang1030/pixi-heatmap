@@ -140,4 +140,81 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     layer.destroy()
   })
+
+  it("keeps a derived aggregation cell size in sync with radius changes", () => {
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 32,
+    })
+
+    expect(layer.aggregationCellSize).toBe(8)
+
+    layer.setRadius(4)
+
+    expect(layer.aggregationCellSize).toBe(1)
+    layer.destroy()
+  })
+
+  it("preserves an explicitly configured aggregation cell size", () => {
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 32,
+      aggregationCellSize: 6,
+    })
+
+    layer.setRadius(4)
+
+    expect(layer.aggregationCellSize).toBe(6)
+    layer.destroy()
+  })
+
+  it("converges auto normalization after a direct radius change", () => {
+    const now = vi.spyOn(performance, "now")
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 128,
+      height: 128,
+      radius: 32,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+    const points = []
+
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        points.push({ x: 48 + x, y: 48 + y, value: 1 })
+      }
+    }
+    layer.setPoints(points)
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_010)
+    layer.setRadius(4)
+    now.mockReturnValue(1_161)
+    layer.update(stubRenderer)
+
+    expect(layer.maxIntensity).toBeCloseTo(16.78125, 5)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("computes the current data domain when switching back to auto", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      maxIntensity: 123,
+      aggregation: false,
+    })
+
+    layer.setPoints([{ x: 10, y: 10, value: 7 }])
+    layer.update(stubRenderer)
+    layer.setMaxIntensity("auto")
+
+    expect(layer.maxIntensity).toBe(7)
+
+    layer.destroy()
+  })
 })

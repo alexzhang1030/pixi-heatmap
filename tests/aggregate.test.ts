@@ -15,6 +15,18 @@ function totalWeight(data: Float32Array, count: number): number {
 }
 
 describe("aggregatePoints", () => {
+  it("normalizes custom scratch sizes to a power of two", () => {
+    const scratch = createAggregationScratch(3)
+
+    expect(scratch.slot.length).toBe(4)
+    expect(createAggregationScratch(0).slot.length).toBe(1)
+
+    const input = new Float32Array([0, 0, 1, 1, 0, 1, 3, 0, 1])
+    const out = new Float32Array(input.length)
+
+    expect(aggregatePoints(input, 3, 1, out, scratch)).toBe(3)
+  })
+
   it("conserves total weight", () => {
     const scratch = createAggregationScratch()
     const input = new Float32Array(300 * 3)

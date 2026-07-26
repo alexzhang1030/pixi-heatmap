@@ -30,6 +30,10 @@ class FakeWorker {
   }
 
   terminate(): void {}
+
+  fail(): void {
+    this.onerror?.()
+  }
 }
 
 function makeJob(end: number, epoch = 0): AggregateJobInput {
@@ -126,6 +130,21 @@ describe("WorkerAggregator", () => {
     worker.answerNext()
     expect(seen).toEqual([4])
 
+    agg.dispose()
+  })
+
+  it("reports worker failures to the owner", () => {
+    const worker = new FakeWorker()
+    let failures = 0
+    const agg = new WorkerAggregator(
+      worker as unknown as Worker,
+      () => failures++,
+    )
+
+    agg.submit(() => makeJob(4), () => {})
+    worker.fail()
+
+    expect(failures).toBe(1)
     agg.dispose()
   })
 })

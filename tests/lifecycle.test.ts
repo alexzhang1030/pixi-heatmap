@@ -13,6 +13,35 @@ const stubRenderer = {
   render: () => {},
 } as never
 
+function createRecordingRenderer() {
+  const renders: Array<{ container: { getChildByLabel(label: string): unknown } }> = []
+  const renderer = {
+    gl: {},
+    render: (options: { container: { getChildByLabel(label: string): unknown } }) => {
+      renders.push(options)
+    },
+  } as never
+
+  return { renderer, renders }
+}
+
+function activeSplatInstances(render: {
+  container: { getChildByLabel(label: string): unknown }
+}): number {
+  const splats = render.container.getChildByLabel("heatmap-splat-root") as {
+    children: Array<{
+      renderable: boolean
+      geometry: { instanceCount: number }
+    }>
+  }
+
+  return splats.children.reduce(
+    (count, child) =>
+      count + (child.renderable ? child.geometry.instanceCount : 0),
+    0,
+  )
+}
+
 interface ShaderProgramRef {
   glProgram: { vertex: string | null } | null
   gpuProgram: { vertex: { source: string } | null } | null
@@ -33,6 +62,45 @@ function readPrograms(layer: HeatmapLayer) {
 }
 
 describe("HeatmapLayer lifecycle", () => {
+  it("clears visible splats when clear() empties the layer", () => {
+    const { renderer, renders } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+    })
+
+    layer.setPoints([{ x: 10, y: 10, value: 1 }])
+    layer.update(renderer)
+    expect(activeSplatInstances(renders.at(-1)!)).toBe(1)
+
+    layer.clear()
+    layer.update(renderer)
+
+    expect(renders).toHaveLength(2)
+    expect(activeSplatInstances(renders.at(-1)!)).toBe(0)
+    layer.destroy()
+  })
+
+  it("clears visible splats when setPoints receives an empty array", () => {
+    const { renderer, renders } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+    })
+
+    layer.setPoints([{ x: 10, y: 10, value: 1 }])
+    layer.update(renderer)
+
+    layer.setPoints([])
+    layer.update(renderer)
+
+    expect(renders).toHaveLength(2)
+    expect(activeSplatInstances(renders.at(-1)!)).toBe(0)
+    layer.destroy()
+  })
+
   it("keeps the colorize filter live when resizing its render target", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 

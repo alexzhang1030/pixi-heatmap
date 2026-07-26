@@ -69,21 +69,23 @@ interface QueuedJob {
  */
 export class WorkerAggregator {
   private readonly _worker: Worker
+  private readonly _onError: () => void
   private readonly _pool: ArrayBuffer[] = []
   private _inflight: InflightJob | null = null
   private _pending: QueuedJob | null = null
+  private _failed = false
 
-  constructor(worker: Worker) {
+  constructor(worker: Worker, onError: () => void = () => {}) {
     this._worker = worker
+    this._onError = onError
     this._worker.onmessage = (event: MessageEvent<AggregateResult>) =>
       this._handleResult(event.data)
-    this._worker.onerror = () => {
-      this._inflight = null
-      this._pending = null
-    }
+    this._worker.onerror = () => this._fail()
   }
 
   submit(makeJob: AggregateJobFactory, onDone: AggregateCallback): void {
+    if (this._failed) return
+
     if (this._inflight) {
       // Latest-wins: the replaced pending job never runs. That loses no
       // points — the tail cursor only advances when a result lands, so the
@@ -126,7 +128,12 @@ export class WorkerAggregator {
       cellSize: job.cellSize,
     }
 
-    this._worker.postMessage(message, [pointsBuffer, outBuffer])
+    try {
+      this._worker.postMessage(message, [pointsBuffer, outBuffer])
+    } catch {
+      this._pool.push(pointsBuffer, outBuffer)
+      this._fail()
+    }
   }
 
   private _handleResult(result: AggregateResult): void {
@@ -160,6 +167,15 @@ export class WorkerAggregator {
   /** Returns a consumed output buffer to the pool. */
   release(buffer: ArrayBuffer): void {
     this._pool.push(buffer)
+  }
+
+  private _fail(): void {
+    if (this._failed) return
+
+    this._failed = true
+    this._inflight = null
+    this._pending = null
+    this._onError()
   }
 
   private _take(byteLength: number): ArrayBuffer {

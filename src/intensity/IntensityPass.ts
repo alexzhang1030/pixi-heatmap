@@ -131,6 +131,12 @@ export class IntensityPass {
     }
   }
 
+  /** Hides every master and staging chunk so a clear-only render stays empty. */
+  clear(): void {
+    this._syncChunks(0)
+    this.commitStaging()
+  }
+
   /**
    * Copies up to INSTANCE_CHUNK_SIZE instances from `source` into the next
    * staging slot and returns the staging root (a container wrapping the
