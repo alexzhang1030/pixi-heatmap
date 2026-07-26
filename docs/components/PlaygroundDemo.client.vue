@@ -26,7 +26,6 @@ interface DatasetMeta {
 interface PlaygroundHandle {
   app: unknown
   heatmap: HeatmapLayerLike
-  world: unknown
   reset: () => void
   rotate: (delta: number) => void
   zoom: (factor: number) => void
@@ -43,6 +42,7 @@ const worker = ref(true)
 const aggregation = ref(true)
 const adaptiveResolution = ref(true)
 const radius = ref(35)
+const opacity = ref(1)
 const gradientName = ref<GradientName>('Thermal')
 
 // Log-scale slider: 0..100 → 1k..150k.
@@ -138,9 +138,6 @@ async function rebuild() {
     })
     el.appendChild(app.canvas)
 
-    const world = new pixi.Container()
-    app.stage.addChild(world)
-
     const heatmap: HeatmapLayerLike = new HeatmapLayer({
       width: WORLD_WIDTH,
       height: WORLD_HEIGHT,
@@ -152,64 +149,48 @@ async function rebuild() {
       worker: options.worker,
       decay: isTrail ? 0.02 : 0,
     })
-    world.addChild(heatmap as never)
+    app.stage.addChild(heatmap as never)
+    heatmap.setOpacity(opacity.value)
 
     let screenWidth = el.clientWidth
     let screenHeight = el.clientHeight
     let fitScale = 0.92 * Math.min(screenWidth / WORLD_WIDTH, screenHeight / WORLD_HEIGHT)
-    const transform = { x: 0, y: 0, scale: fitScale, rotation: 0 }
 
-    function syncTransform() {
-      world.position.set(transform.x, transform.y)
-      world.scale.set(transform.scale)
-      world.rotation = transform.rotation
-      view.zoom = Math.round((transform.scale / fitScale) * 100) / 100
-      view.rotation = Math.round((transform.rotation * 180) / Math.PI)
+    function syncViewStats() {
+      view.zoom = Math.round((heatmap.scale.x / fitScale) * 100) / 100
+      view.rotation = Math.round((heatmap.rotation * 180) / Math.PI)
     }
 
     function screenToWorld(x: number, y: number) {
-      const dx = x - transform.x
-      const dy = y - transform.y
-      const cos = Math.cos(transform.rotation)
-      const sin = Math.sin(transform.rotation)
-      return {
-        x: (cos * dx + sin * dy) / transform.scale,
-        y: (-sin * dx + cos * dy) / transform.scale,
-      }
-    }
-
-    function placeWorldPointAt(worldPoint: { x: number; y: number }, screenX: number, screenY: number) {
-      const cos = Math.cos(transform.rotation)
-      const sin = Math.sin(transform.rotation)
-      const scaledX = worldPoint.x * transform.scale
-      const scaledY = worldPoint.y * transform.scale
-      transform.x = screenX - (cos * scaledX - sin * scaledY)
-      transform.y = screenY - (sin * scaledX + cos * scaledY)
+      return heatmap.toLocal({ x, y }, app.stage)
     }
 
     function reset() {
-      transform.scale = fitScale
-      transform.rotation = 0
-      transform.x = (screenWidth - WORLD_WIDTH * fitScale) / 2
-      transform.y = (screenHeight - WORLD_HEIGHT * fitScale) / 2
-      syncTransform()
+      heatmap.rotateTo(0)
+      heatmap.zoomTo(fitScale)
+      heatmap.moveTo(
+        (screenWidth - WORLD_WIDTH * fitScale) / 2,
+        (screenHeight - WORLD_HEIGHT * fitScale) / 2,
+      )
+      syncViewStats()
     }
 
     function zoomAt(factor: number, screenX: number, screenY: number) {
-      const anchor = screenToWorld(screenX, screenY)
-      transform.scale = Math.min(fitScale * 30, Math.max(fitScale * 0.5, transform.scale * factor))
-      placeWorldPointAt(anchor, screenX, screenY)
-      syncTransform()
+      const scale = Math.min(
+        fitScale * 30,
+        Math.max(fitScale * 0.5, heatmap.scale.x * factor),
+      )
+      heatmap.zoomTo(scale, screenX, screenY)
+      syncViewStats()
     }
 
     function rotateAt(delta: number, screenX: number, screenY: number) {
-      const anchor = screenToWorld(screenX, screenY)
-      transform.rotation = Math.atan2(
-        Math.sin(transform.rotation + delta),
-        Math.cos(transform.rotation + delta),
+      const rotation = Math.atan2(
+        Math.sin(heatmap.rotation + delta),
+        Math.cos(heatmap.rotation + delta),
       )
-      placeWorldPointAt(anchor, screenX, screenY)
-      syncTransform()
+      heatmap.rotateTo(rotation, screenX, screenY)
+      syncViewStats()
     }
 
     function setPointCount(count: number) {
@@ -246,11 +227,10 @@ async function rebuild() {
 
     function onPointerMove(event: PointerEvent) {
       if (dragPointer === event.pointerId) {
-        transform.x += event.clientX - dragX
-        transform.y += event.clientY - dragY
+        heatmap.moveBy(event.clientX - dragX, event.clientY - dragY)
         dragX = event.clientX
         dragY = event.clientY
-        syncTransform()
+        syncViewStats()
         return
       }
       if (isTrail) addTrailPoint(event)
@@ -273,10 +253,10 @@ async function rebuild() {
 
     function onKeyDown(event: KeyboardEvent) {
       const panStep = 24
-      if (event.key === 'ArrowLeft') transform.x += panStep
-      else if (event.key === 'ArrowRight') transform.x -= panStep
-      else if (event.key === 'ArrowUp') transform.y += panStep
-      else if (event.key === 'ArrowDown') transform.y -= panStep
+      if (event.key === 'ArrowLeft') heatmap.moveBy(panStep, 0)
+      else if (event.key === 'ArrowRight') heatmap.moveBy(-panStep, 0)
+      else if (event.key === 'ArrowUp') heatmap.moveBy(0, panStep)
+      else if (event.key === 'ArrowDown') heatmap.moveBy(0, -panStep)
       else if (event.key === '+' || event.key === '=') zoomAt(1.2, screenWidth / 2, screenHeight / 2)
       else if (event.key === '-') zoomAt(1 / 1.2, screenWidth / 2, screenHeight / 2)
       else if (event.key === '[') rotateAt(-ROTATION_STEP, screenWidth / 2, screenHeight / 2)
@@ -284,7 +264,7 @@ async function rebuild() {
       else if (event.key === '0') reset()
       else return
       event.preventDefault()
-      syncTransform()
+      syncViewStats()
     }
 
     el.addEventListener('pointerdown', onPointerDown)
@@ -299,14 +279,18 @@ async function rebuild() {
       const nextHeight = el.clientHeight
       if (nextWidth === 0 || nextHeight === 0) return
 
-      const center = screenToWorld(screenWidth / 2, screenHeight / 2)
-      const relativeZoom = transform.scale / fitScale
+      const previousCenterX = screenWidth / 2
+      const previousCenterY = screenHeight / 2
+      const relativeZoom = heatmap.scale.x / fitScale
       screenWidth = nextWidth
       screenHeight = nextHeight
       fitScale = 0.92 * Math.min(screenWidth / WORLD_WIDTH, screenHeight / WORLD_HEIGHT)
-      transform.scale = fitScale * relativeZoom
-      placeWorldPointAt(center, screenWidth / 2, screenHeight / 2)
-      syncTransform()
+      heatmap.zoomTo(fitScale * relativeZoom, previousCenterX, previousCenterY)
+      heatmap.moveBy(
+        screenWidth / 2 - previousCenterX,
+        screenHeight / 2 - previousCenterY,
+      )
+      syncViewStats()
     })
     observer.observe(el)
 
@@ -355,7 +339,6 @@ async function rebuild() {
     playgroundHandle = {
       app,
       heatmap,
-      world,
       reset,
       rotate: (delta) => rotateAt(delta, screenWidth / 2, screenHeight / 2),
       zoom: (factor) => zoomAt(factor, screenWidth / 2, screenHeight / 2),
@@ -398,6 +381,7 @@ function scheduleRebuild() {
 
 watch([backend, mode, worker, aggregation, adaptiveResolution], scheduleRebuild)
 watch(radius, (value) => playgroundHandle?.heatmap.setRadius(value))
+watch(opacity, (value) => playgroundHandle?.heatmap.setOpacity(value))
 watch(gradientName, (name) => playgroundHandle?.heatmap.setGradient(GRADIENTS[name]))
 watch(pointCount, (count) => playgroundHandle?.setPointCount(count))
 
@@ -549,6 +533,14 @@ onBeforeUnmount(() => {
             <span class="font-mono">{{ radius }}px</span>
           </span>
           <input v-model.number="radius" type="range" min="5" max="100" class="w-full accent-neutral-900 dark:accent-neutral-100" />
+        </div>
+
+        <div>
+          <span class="mb-1.5 flex justify-between text-xs font-medium text-neutral-500 dark:text-neutral-400">
+            <span>Opacity</span>
+            <span class="font-mono">{{ Math.round(opacity * 100) }}%</span>
+          </span>
+          <input v-model.number="opacity" type="range" min="0" max="1" step="0.05" class="w-full accent-neutral-900 dark:accent-neutral-100" />
         </div>
 
         <div>

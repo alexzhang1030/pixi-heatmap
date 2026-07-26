@@ -65,6 +65,39 @@ app.ticker.add(() => {
   heatmap.update(app.renderer) // dirty-gated: cheap when nothing changed
 })`
 
+const manualViewCode = `import type { Application } from 'pixi.js'
+import { HeatmapLayer } from 'pixi-heatmap'
+
+declare const app: Application
+declare const heatmap: HeatmapLayer
+// ---cut---
+app.stage.addChild(heatmap)
+
+let drag: { x: number; y: number } | undefined
+app.canvas.addEventListener('pointerdown', (event) => {
+  drag = { x: event.clientX, y: event.clientY }
+})
+app.canvas.addEventListener('pointermove', (event) => {
+  if (!drag) return
+  heatmap.moveBy(event.clientX - drag.x, event.clientY - drag.y)
+  drag = { x: event.clientX, y: event.clientY }
+})
+window.addEventListener('pointerup', () => {
+  drag = undefined
+})
+
+app.canvas.addEventListener('wheel', (event) => {
+  if (!event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  const rect = app.canvas.getBoundingClientRect()
+  const x = event.clientX - rect.left
+  const y = event.clientY - rect.top
+  heatmap.zoomBy(Math.exp(-event.deltaY * 0.0015), x, y)
+}, { passive: false })
+
+heatmap.rotateBy(Math.PI / 12, app.screen.width / 2, app.screen.height / 2)
+heatmap.setOpacity(0.75)`
+
 const viewportCode = `import { Application } from 'pixi.js'
 import { HeatmapLayer } from 'pixi-heatmap'
 
@@ -222,6 +255,14 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
         <ClientOnly>
           <PlaygroundDemo />
         </ClientOnly>
+        <h3 class="mt-8 text-base font-semibold text-neutral-900 dark:text-neutral-100">Built-in view controls</h3>
+        <p class="mt-2 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          The playground uses the layer directly on <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">app.stage</code>.
+          Parent-space anchors keep the point under the cursor stable during zoom and rotation, providing a compact interaction path for scenes that use Pixi alone.
+        </p>
+        <div class="mt-4">
+          <CodeBlock :code="manualViewCode" lang="ts" twoslash />
+        </div>
       </section>
 
       <!-- pixi-viewport -->
@@ -329,6 +370,18 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
             Append a single point without replacing the dataset.
           </ApiEntry>
           <ApiEntry name="clear()" type="() => void">Remove all points.</ApiEntry>
+          <ApiEntry name="moveTo(x, y) / moveBy(dx, dy)" type="(...values: number[]) => void">
+            Set or offset the layer position in parent coordinates.
+          </ApiEntry>
+          <ApiEntry name="zoomTo(scale, x?, y?) / zoomBy(factor, x?, y?)" type="(...values: number[]) => void">
+            Set or multiply display scale while keeping the optional parent-space anchor fixed.
+          </ApiEntry>
+          <ApiEntry name="rotateTo(radians, x?, y?) / rotateBy(delta, x?, y?)" type="(...values: number[]) => void">
+            Set or add rotation while keeping the optional parent-space anchor fixed.
+          </ApiEntry>
+          <ApiEntry name="setOpacity(opacity)" type="(opacity: number) => void">
+            Set the display alpha from 0 to 1.
+          </ApiEntry>
           <ApiEntry name="setZoom(zoom)" type="(zoom: number) => void">
             Pin the kernel scaling manually and stop following ancestor transforms. By default the layer
             auto-tracks its <code class="font-mono text-[13px]">worldTransform</code> scale, which keeps

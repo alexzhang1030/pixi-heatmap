@@ -61,6 +61,21 @@ app.ticker.add(() => {
 });
 ```
 
+Manual view controls with Pixi alone:
+
+```ts
+// Parent-space anchors keep the cursor's world point fixed.
+heatmap.moveBy(deltaX, deltaY);
+heatmap.zoomBy(1.2, cursorX, cursorY);
+heatmap.rotateBy(Math.PI / 12, canvasCenterX, canvasCenterY);
+heatmap.setOpacity(0.75);
+
+// Absolute variants are available for reset buttons and saved views.
+heatmap.moveTo(0, 0);
+heatmap.zoomTo(1);
+heatmap.rotateTo(0);
+```
+
 ## API
 
 ### `new HeatmapLayer(options)`
@@ -81,10 +96,11 @@ app.ticker.add(() => {
 
 ### Methods
 
-`setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `clear()` · `setZoom(zoom)` (zoom-stable density) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
+`setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `clear()` · `moveTo(x, y)` · `moveBy(dx, dy)` · `zoomTo(scale, anchorX?, anchorY?)` · `zoomBy(factor, anchorX?, anchorY?)` · `rotateTo(radians, anchorX?, anchorY?)` · `rotateBy(delta, anchorX?, anchorY?)` · `setOpacity(opacity)` · `setZoom(zoom)` (kernel compensation) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
 
 Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1).
 `setRaw` accepts allocation-light interleaved `(x, y, weight)` triples.
+View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 
 ## Performance
 
