@@ -29,7 +29,7 @@ const error = ref('')
 const loading = ref(true)
 
 const backend = ref<Backend>('webgl')
-const stats = reactive({ fps: 0, frameMs: 0, zoom: 1 })
+const stats = reactive({ fps: 0, frameMs: 0, zoom: 1, rotation: 0 })
 
 const { width: hostWidth, height: hostHeight } = useElementSize(host)
 const isCoarsePointer = useMediaQuery('(pointer: coarse)')
@@ -37,13 +37,14 @@ const colorMode = useColorMode()
 
 const hint = computed(() =>
   isCoarsePointer.value
-    ? 'drag to pan · pinch to zoom'
-    : '⌘/Ctrl + scroll to zoom · middle-drag to pan',
+    ? 'drag to pan · pinch to zoom · ⟲/⟳ to rotate'
+    : '⌘/Ctrl + scroll to zoom · middle-drag to pan · ⟲/⟳ to rotate',
 )
 
 interface ViewportHandle {
   resize: (w: number, h: number) => void
   setTiles: (style: 'dark' | 'light') => void
+  rotate: (delta: number) => void
 }
 
 let viewportHandle: ViewportHandle | undefined
@@ -78,16 +79,22 @@ function createTileLayer(pixi: Pixi, viewport: any, origin: { x: number; y: numb
       Math.max(TILE_MIN_Z, Math.round(Math.log2(EARTH_CIRC / (256 * metersPerPx)))),
     )
     const tileMeters = EARTH_CIRC / 2 ** z
-    // visible rect: viewport world units → origin-relative meters
-    const tlU = viewport.toWorld(0, 0)
-    const brU = viewport.toWorld(viewport.screenWidth, viewport.screenHeight)
-    const tl = { x: tlU.x / WORLD_SCALE, y: tlU.y / WORLD_SCALE }
-    const br = { x: brU.x / WORLD_SCALE, y: brU.y / WORLD_SCALE }
+    // Screen corners form the visible world bounds at every rotation.
+    const corners = [
+      viewport.toWorld(0, 0),
+      viewport.toWorld(viewport.screenWidth, 0),
+      viewport.toWorld(viewport.screenWidth, viewport.screenHeight),
+      viewport.toWorld(0, viewport.screenHeight),
+    ]
+    const minX = Math.min(...corners.map((point) => point.x)) / WORLD_SCALE
+    const maxX = Math.max(...corners.map((point) => point.x)) / WORLD_SCALE
+    const minY = Math.min(...corners.map((point) => point.y)) / WORLD_SCALE
+    const maxY = Math.max(...corners.map((point) => point.y)) / WORLD_SCALE
     // local world → global 3857: X = lx + origin.x, Y = origin.y - ly
-    const tx0 = Math.max(0, Math.floor((tl.x + origin.x + EARTH_CIRC / 2) / tileMeters))
-    const ty0 = Math.max(0, Math.floor((EARTH_CIRC / 2 - (origin.y - tl.y)) / tileMeters))
-    const tx1 = Math.min(2 ** z - 1, Math.floor((br.x + origin.x + EARTH_CIRC / 2) / tileMeters))
-    const ty1 = Math.min(2 ** z - 1, Math.floor((EARTH_CIRC / 2 - (origin.y - br.y)) / tileMeters))
+    const tx0 = Math.max(0, Math.floor((minX + origin.x + EARTH_CIRC / 2) / tileMeters))
+    const ty0 = Math.max(0, Math.floor((EARTH_CIRC / 2 - (origin.y - minY)) / tileMeters))
+    const tx1 = Math.min(2 ** z - 1, Math.floor((maxX + origin.x + EARTH_CIRC / 2) / tileMeters))
+    const ty1 = Math.min(2 ** z - 1, Math.floor((EARTH_CIRC / 2 - (origin.y - maxY)) / tileMeters))
 
     const gen = generation
     const needed = new Set<string>()
@@ -259,12 +266,36 @@ async function rebuild() {
       -worldHeight / 2,
     )
     viewport.addChild(heatmap as never)
+
+    function rotateMap(delta: number) {
+      const center = viewport.toWorld(viewport.screenWidth / 2, viewport.screenHeight / 2)
+      viewport.pivot.set(center.x, center.y)
+      viewport.position.set(viewport.screenWidth / 2, viewport.screenHeight / 2)
+      viewport.rotation += delta
+      tiles.update()
+    }
+
     // debug/e2e hook
-    ;(window as unknown as { __hm?: unknown }).__hm = { app, heatmap, viewport, pixi, Viewport, HeatmapLayer }
+    ;(window as unknown as { __hm?: unknown }).__hm = {
+      app,
+      heatmap,
+      viewport,
+      pixi,
+      Viewport,
+      HeatmapLayer,
+      rotate: rotateMap,
+    }
 
     viewportHandle = {
-      resize: (w, h) => viewport.resize(w, h, worldWidth, worldHeight),
+      resize: (w, h) => {
+        const center = viewport.toWorld(viewport.screenWidth / 2, viewport.screenHeight / 2)
+        viewport.resize(w, h, worldWidth, worldHeight)
+        viewport.pivot.set(center.x, center.y)
+        viewport.position.set(w / 2, h / 2)
+        tiles.update()
+      },
       setTiles: (style) => tiles.setStyle(style),
+      rotate: rotateMap,
     }
 
     let emaFps = 0
@@ -285,6 +316,7 @@ async function rebuild() {
         stats.fps = Math.round(emaFps)
         stats.frameMs = Math.round(emaMs * 100) / 100
         stats.zoom = Math.round((viewport.scale.x / fitScale) * 100) / 100
+        stats.rotation = Math.round((viewport.rotation * 180) / Math.PI)
       }
     })
 
@@ -311,6 +343,10 @@ async function rebuild() {
 function scheduleRebuild() {
   clearTimeout(rebuildTimer)
   rebuildTimer = setTimeout(() => void rebuild(), 200)
+}
+
+function rotateViewport(delta: number) {
+  viewportHandle?.rotate(delta)
 }
 
 watch(backend, scheduleRebuild)
@@ -368,6 +404,7 @@ onBeforeUnmount(() => {
       <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.fps }}</strong> fps</span>
       <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.frameMs }}</strong> ms update</span>
       <span>zoom <strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.zoom }}×</strong></span>
+      <span>rotation <strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.rotation }}°</strong></span>
       <span class="hidden sm:inline"><strong class="font-medium text-neutral-900 dark:text-neutral-100">150k</strong> pickups</span>
       <span class="ml-auto uppercase">{{ backend }}</span>
     </div>
@@ -389,6 +426,26 @@ onBeforeUnmount(() => {
           @click="backend = b"
         >
           {{ b }}
+        </button>
+      </div>
+      <div class="ml-auto inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+        <button
+          type="button"
+          class="rounded-md px-2.5 py-1 text-sm leading-none text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          aria-label="Rotate map counterclockwise"
+          title="Rotate counterclockwise"
+          @click="rotateViewport(-Math.PI / 12)"
+        >
+          ⟲
+        </button>
+        <button
+          type="button"
+          class="rounded-md px-2.5 py-1 text-sm leading-none text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          aria-label="Rotate map clockwise"
+          title="Rotate clockwise"
+          @click="rotateViewport(Math.PI / 12)"
+        >
+          ⟳
         </button>
       </div>
     </div>
