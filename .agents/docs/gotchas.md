@@ -112,6 +112,10 @@ The half-float RT clamps representable values at ~65504; a point (or aggregated 
 - Switching the docs app from `ssr: false` to `ssr: true` surfaced a hydration mismatch in `ThemeToggle` (server cannot know the client color preference) — the icon is wrapped in `<ClientOnly>`.
 - The twoslash hover popup is pure-CSS (`style-rich.css`, `transform: translateY(1.1em)` = always downward) and the project additionally `display:none`s it until hover (opacity-hidden popups still expand the pre's scroll area). Collision detection therefore can't be CSS: `CodeBlock.vue` measures on `mouseover` (the read forces layout with hover styles already applied, so the flip lands before paint), flips via `.twoslash-popup-above` when the popup doesn't fit below and the space above is larger, and caps `maxHeight` + `overflow-y: auto` when it doesn't fully fit above either. Verify with `node scripts/check-twoslash-flip.mjs` (dev server must run; hover simulation needs `scrollIntoView({ behavior: 'instant' })` because the docs set `scroll-behavior: smooth`).
 
+## Docs production builds require the workspace library artifact
+
+`docs` consumes the root package through `pixi-heatmap: workspace:*`, while the package exports resolve to the gitignored `dist/` directory. A clean CI or Vercel checkout therefore needs the root `tsdown` build before Nuxt resolves the client-side dynamic import. Keep the docs build script ordered as `pnpm --dir .. build && nuxt build` so every production docs build bootstraps the library artifact itself.
+
 ## Canvas under overlays: positioned beats static
 
 A pixi canvas appended to a container is `position: static`, so any absolutely-positioned overlay in the same stacking context paints **on top of it** regardless of DOM order. In the RealWorldDemo the fake-page skeleton silently hid exactly the heat blobs that sat behind its blocks (sidebar/hero), looking like a rendering bug — the data and pipeline were fine. Fix: `app.canvas.style.position = 'relative'` so DOM order decides. When a heatmap region "doesn't render" behind UI overlays, check paint order before suspecting intensity normalization.
