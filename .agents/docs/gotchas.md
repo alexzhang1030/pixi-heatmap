@@ -22,6 +22,10 @@ Pixi bind groups subscribe to every bound texture source and sampler. Destroying
 
 `maxVertexBufferArrayStride` limits attribute `offset`, so byte offsets into one master buffer fail pipeline creation on WebGPU once they exceed 2048. Each chunk owns a vertex buffer with attribute offsets 0/8. Desktop capacity grows geometrically to 524,288 instances per chunk; the 500k headline workload therefore uses one accumulation draw. iOS stays at 512 because affected WebKit drivers drop larger instanced draws. A fourfold count reduction shrinks the active buffer, and excess chunks retire with one spare at most (`src/intensity/IntensityPass.ts`).
 
+## Nitro's archiver chain needs the patched brace expansion
+
+Nuxt 4.5 currently reaches `brace-expansion@2.1.2` through `nitropack → archiver@7 → minimatch`, which triggers `GHSA-mh99-v99m-4gvg`. pnpm's audit repair pins every vulnerable range to `brace-expansion@^5.0.8`; `minimumReleaseAgeExclude` admits that urgent patch immediately. Keep the override until Nitro adopts an Archiver release whose own dependency tree resolves to the patched line. The docs toolchain already requires Node 20.19+ or 22.12+, satisfying brace-expansion 5's engine.
+
 ## Headless-Chrome GPU readback lies
 
 - `extract.pixels` on an `rgba16float` RT or a WebGPU canvas returns all zeros (compositor/readback paths), even when the render is correct. Verify output via `extract.base64` → decode through an `Image` + 2d canvas instead.
