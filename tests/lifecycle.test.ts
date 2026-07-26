@@ -14,10 +14,16 @@ const stubRenderer = {
 } as never
 
 function createRecordingRenderer() {
-  const renders: Array<{ container: { getChildByLabel(label: string): unknown } }> = []
+  const renders: Array<{
+    container: { getChildByLabel(label: string): unknown }
+    clear?: boolean
+  }> = []
   const renderer = {
     gl: {},
-    render: (options: { container: { getChildByLabel(label: string): unknown } }) => {
+    render: (options: {
+      container: { getChildByLabel(label: string): unknown }
+      clear?: boolean
+    }) => {
       renders.push(options)
     },
   } as never
@@ -40,6 +46,23 @@ function activeSplatInstances(render: {
       count + (child.renderable ? child.geometry.instanceCount : 0),
     0,
   )
+}
+
+function masterWeights(layer: HeatmapLayer): number[] {
+  const intensity = Reflect.get(layer, "_intensity") as object
+  const chunks = Reflect.get(intensity, "_chunks") as Array<{
+    data: Float32Array
+    mesh: { geometry: { instanceCount: number } }
+  }>
+  const weights: number[] = []
+
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.mesh.geometry.instanceCount; i++) {
+      weights.push(chunk.data[i * 3 + 2]!)
+    }
+  }
+
+  return weights
 }
 
 interface ShaderProgramRef {
@@ -98,6 +121,68 @@ describe("HeatmapLayer lifecycle", () => {
 
     expect(renders).toHaveLength(2)
     expect(activeSplatInstances(renders.at(-1)!)).toBe(0)
+    layer.destroy()
+  })
+
+  it("replaces the visible field when setPoints receives a new dataset", () => {
+    const { renderer, renders } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+    })
+
+    layer.setPoints([
+      { x: 10, y: 10, value: 1 },
+      { x: 20, y: 20, value: 1 },
+    ])
+    layer.update(renderer)
+    layer.setPoints([{ x: 30, y: 30, value: 1 }])
+    layer.update(renderer)
+
+    expect(renders).toHaveLength(2)
+    expect(renders.at(-1)?.clear).toBe(true)
+    expect(activeSplatInstances(renders.at(-1)!)).toBe(1)
+    layer.destroy()
+  })
+
+  it("rebuilds a decayed field at its current effective weight", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+      decay: 0.5,
+      resolution: 1,
+    })
+
+    layer.setPoints([{ x: 10, y: 10, value: 1 }])
+    layer.update(stubRenderer)
+    layer.update(stubRenderer)
+    layer.update(stubRenderer)
+    layer.setRadius(20)
+    layer.update(stubRenderer)
+
+    expect(masterWeights(layer)).toEqual([0.25])
+    layer.destroy()
+  })
+
+  it("compacts streaming decay history to a steady-state window", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+      decay: 0.5,
+      resolution: 1,
+    })
+
+    for (let frame = 0; frame <= 180; frame++) {
+      layer.addPoint({ x: frame % 100, y: frame % 100, value: 1 })
+      layer.update(stubRenderer)
+    }
+
+    const store = Reflect.get(layer, "_store") as { count: number }
+
+    expect(store.count).toBeLessThanOrEqual(6)
     layer.destroy()
   })
 

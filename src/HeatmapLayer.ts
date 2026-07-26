@@ -29,6 +29,10 @@ type AccumulationFormat = "rgba16float" | "rgba8unorm"
 
 type ReleaseFn = () => void
 
+const DECAY_COMPACTION_INTERVAL = 60
+const FLOAT16_MIN_SUBNORMAL = 2 ** -24
+const UNORM8_HALF_STEP = 0.5 / 255
+
 interface PendingResult {
   data: Float32Array
   count: number
@@ -83,6 +87,8 @@ export class HeatmapLayer extends Container {
   private _zoom = 1
   private _maxIntensity: number
   private _aggOut = new Float32Array(0)
+  private _decayFrame = 0
+  private _lastDecayCompactionFrame = 0
   private _resourcesDestroyed = false
 
   private _fullSplatNeeded = true
@@ -202,13 +208,19 @@ export class HeatmapLayer extends Container {
   }
 
   setPoints(points: HeatmapPoint[]): void {
-    this._store.setPoints(points)
+    this._store.setPoints(points, this._decayFrame)
     this._resetAggregationSync()
+    this._fullSplatNeeded = true
     if (points.length === 0) this._prepareEmptyField()
   }
 
   addPoint(point: HeatmapPoint): void {
-    this._store.addPoint(point)
+    const bornFrame =
+      this._options.decay > 0 && !this._fullSplatNeeded
+        ? this._decayFrame + 1
+        : this._decayFrame
+
+    this._store.addPoint(point, bornFrame)
   }
 
   clear(): void {
@@ -454,7 +466,15 @@ export class HeatmapLayer extends Container {
       const dirtyMin = this._store.dirtyMin
       const dirtyMax = this._store.dirtyMax
 
-      if (this._options.aggregation) {
+      if (this._options.decay > 0) {
+        if (!this._fullSplatNeeded && this._store.appendOnly) {
+          if (this._options.aggregation) {
+            this._aggregateDecayAppend(dirtyMin, dirtyMax)
+          } else {
+            this._trackIncremental(dirtyMin, dirtyMax)
+          }
+        }
+      } else if (this._options.aggregation) {
         // Pure tail appends aggregate among themselves and splat additively
         // onto the existing field — a full clear+re-splat per batch would
         // reset any decayed history and visibly flash. Jobs start at
@@ -490,6 +510,12 @@ export class HeatmapLayer extends Container {
 
     if (!this._rt) {
       this._initTargets(renderer)
+    }
+
+    const decay = this._options.decay > 0
+
+    if (decay && this._fullSplatNeeded) {
+      this._rebuildDecaySnapshot()
     }
 
     // Trailing auto-max estimate: during a zoom stream the throttle in
@@ -572,8 +598,6 @@ export class HeatmapLayer extends Container {
       }
     }
 
-    const decay = this._options.decay > 0
-
     if (!decay && staged === 0) return
 
     let target = this._rt!
@@ -615,6 +639,8 @@ export class HeatmapLayer extends Container {
       this._rt = target
       this._sprite.texture = target
       this._filter.setIntensity(target)
+      this._decayFrame++
+      this._compactDecayHistory()
     }
   }
 
@@ -625,6 +651,98 @@ export class HeatmapLayer extends Container {
   }): void {
     this._intensity.root.renderable = active.fullSplat === true
     this._intensity.stagingRoot.renderable = active.staged === true
+  }
+
+  private _aggregateDecayAppend(dirtyMin: number, dirtyMax: number): void {
+    const count = dirtyMax - dirtyMin + 1
+
+    this._ensureAggregationOutput(count)
+
+    const outCount = aggregatePoints(
+      this._store.data.subarray(dirtyMin * 3),
+      count,
+      this._options.aggregationCellSize,
+      this._aggOut,
+      this._scratch,
+    )
+
+    this._pendingSplats.push({
+      data: this._aggOut,
+      count: outCount,
+      append: true,
+      end: this._store.count,
+      release: null,
+    })
+    this._appendsSinceSync = true
+  }
+
+  /**
+   * Rebuilds master splat buffers from the source history at the exact decay
+   * age represented by the current front texture. Source weights are rebased
+   * at the same time, which makes later radius, zoom and resize rebuilds
+   * stable and gives streaming history a finite lifetime.
+   */
+  private _rebuildDecaySnapshot(): void {
+    this._store.compactDecay(
+      this._decayFrame,
+      1 - this._options.decay,
+      this._decayPruneThreshold(),
+    )
+    this._epoch++
+    this._releasePending()
+    this._aggTailStart = this._store.count
+    this._appendsSinceSync = false
+
+    let data = this._store.data
+    let count = this._store.count
+
+    if (this._options.aggregation && count > 0) {
+      this._ensureAggregationOutput(count)
+      count = aggregatePoints(
+        data,
+        count,
+        this._options.aggregationCellSize,
+        this._aggOut,
+        this._scratch,
+      )
+      data = this._aggOut
+    }
+
+    this._intensity.write(data, count, 0, count - 1)
+    this._updateAutoMax(data, count)
+    this._lastDecayCompactionFrame = this._decayFrame
+  }
+
+  private _compactDecayHistory(): void {
+    if (
+      this._decayFrame - this._lastDecayCompactionFrame <
+      DECAY_COMPACTION_INTERVAL
+    ) {
+      return
+    }
+
+    this._store.compactDecay(
+      this._decayFrame,
+      1 - this._options.decay,
+      this._decayPruneThreshold(),
+    )
+    this._lastDecayCompactionFrame = this._decayFrame
+    this._aggTailStart = this._store.count
+  }
+
+  private _decayPruneThreshold(): number {
+    const encodedThreshold =
+      this._format === "rgba8unorm"
+        ? UNORM8_HALF_STEP
+        : FLOAT16_MIN_SUBNORMAL
+
+    return encodedThreshold / Math.max(this._intensity.weightScale, 1e-12)
+  }
+
+  private _ensureAggregationOutput(count: number): void {
+    if (this._aggOut.length < count * 3) {
+      this._aggOut = new Float32Array(count * 3)
+    }
   }
 
   private _ensureDecayTargets(): RenderTexture {
@@ -711,9 +829,7 @@ export class HeatmapLayer extends Container {
 
     const count = this._store.count - start
 
-    if (this._aggOut.length < count * 3) {
-      this._aggOut = new Float32Array(count * 3)
-    }
+    this._ensureAggregationOutput(count)
 
     const outCount = aggregatePoints(
       this._store.data.subarray(start * 3),

@@ -129,4 +129,39 @@ describe("PointStore", () => {
     expect(store.count).toBe(0)
     expect(store.dirty).toBe(false)
   })
+
+  it("rebases retained decay history and removes sub-threshold points", () => {
+    const store = new PointStore(4)
+
+    store.setPoints(
+      [
+        { x: 1, y: 2, value: 1 },
+        { x: 3, y: 4, value: 0.1 },
+      ],
+      0,
+    )
+    store.addPoint({ x: 5, y: 6, value: 2 }, 2)
+
+    expect(store.compactDecay(2, 0.5, 0.05)).toBe(1)
+    expect(store.count).toBe(2)
+    expect(Array.from(store.data.subarray(0, 6))).toEqual([
+      1,
+      2,
+      0.25,
+      5,
+      6,
+      2,
+    ])
+
+    store.compactDecay(3, 0.5, 0)
+
+    expect(Array.from(store.data.subarray(0, 6))).toEqual([
+      1,
+      2,
+      0.125,
+      5,
+      6,
+      1,
+    ])
+  })
 })
