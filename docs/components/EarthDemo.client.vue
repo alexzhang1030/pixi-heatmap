@@ -1,0 +1,322 @@
+<script setup lang="ts">
+import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
+
+/**
+ * Streaming stress test: raw points are sampled from the NASA Black Marble
+ * night-lights density, binned into 0.5° cells on the main thread, and the
+ * weighted cells are re-fed to the layer every frame — the GPU pipeline runs
+ * a full aggregation + splat of up to 259k weighted points per frame while
+ * the raw counter climbs to one billion.
+ */
+
+const TARGET = 1_000_000_000
+const DENSITY_W = 1024
+const DENSITY_H = 512
+const CELL_W = 720 // 0.5° grid
+const CELL_H = 360
+const RATES = [100_000, 500_000, 1_000_000]
+
+const host = ref<HTMLElement | null>(null)
+const failed = ref(false)
+const running = ref(true)
+const done = ref(false)
+const rate = ref(500_000)
+const mapRect = ref({ x: 0, y: 0, w: 0, h: 0 })
+const stats = reactive({ ingested: 0, cells: 0, fps: 0, updateMs: 0, ingestMs: 0 })
+
+let cleanup: (() => void) | undefined
+let resetFn: (() => void) | undefined
+
+function formatCount(v: number): string {
+  if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`
+  return `${(v / 1e3).toFixed(0)}k`
+}
+
+const progress = computed(() => Math.min(100, (stats.ingested / TARGET) * 100))
+
+/** mulberry32 — Math.random is the bottleneck at 1M samples/frame. */
+function mulberry32(seed: number) {
+  let a = seed
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** Vose's alias method over the non-zero density pixels: O(1) per sample. */
+function buildAlias(weights: Uint8Array) {
+  const pix: number[] = []
+  for (let i = 0; i < weights.length; i += 4) {
+    if (weights[i]! > 0) pix.push(i / 4)
+  }
+  const n = pix.length
+  const prob = new Float32Array(n)
+  const alias = new Uint32Array(n)
+  const scaled = pix.map((p) => (weights[p * 4]! / 255) * n)
+  const small: number[] = []
+  const large: number[] = []
+  for (let i = 0; i < n; i++) (scaled[i]! < 1 ? small : large).push(i)
+  while (small.length && large.length) {
+    const s = small.pop()!
+    const l = large.pop()!
+    prob[s] = scaled[s]!
+    alias[s] = l
+    scaled[l] = scaled[l]! - (1 - scaled[s]!)
+    ;(scaled[l]! < 1 ? small : large).push(l)
+  }
+  for (const i of large) prob[i] = 1
+  for (const i of small) prob[i] = 1
+  return { pix: Uint32Array.from(pix), prob, alias, n }
+}
+
+async function loadDensity(): Promise<Uint8Array> {
+  const img = new Image()
+  img.src = '/data/earth-density.png'
+  await img.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = DENSITY_W
+  canvas.height = DENSITY_H
+  const ctx = canvas.getContext('2d')!
+  ctx.drawImage(img, 0, 0)
+  return ctx.getImageData(0, 0, DENSITY_W, DENSITY_H).data
+}
+
+onMounted(async () => {
+  const el = host.value
+  if (!el) return
+
+  try {
+    const [{ pixi, HeatmapLayer }, density] = await Promise.all([loadPixiHeatmap(), loadDensity()])
+
+    const app = new pixi.Application()
+    await app.init({
+      resizeTo: el,
+      backgroundAlpha: 0,
+      antialias: true,
+      autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 2),
+    })
+    el.appendChild(app.canvas)
+    app.canvas.style.position = 'relative'
+
+    const heatmap: HeatmapLayerLike = new HeatmapLayer({
+      width: el.clientWidth,
+      height: el.clientHeight,
+      radius: 7,
+      gradient: { 0: '#164e63', 0.4: '#d97706', 0.75: '#fbbf24', 1: '#fefce8' },
+      maxIntensity: 'auto',
+      minOpacity: 0.05,
+      resolution: 'adaptive',
+      // setPoints() every frame bumps the store epoch each frame — a worker
+      // aggregation result always lands one frame late and is dropped as
+      // stale, so the field would starve. Sync aggregation of ≤259k cell
+      // centroids per frame is already cheap.
+      worker: false,
+    })
+    app.stage.addChild(heatmap as never)
+
+    const alias = buildAlias(density)
+    const rand = mulberry32(0x9e3779b9)
+    const cellPoint = new Int32Array(CELL_W * CELL_H).fill(-1)
+
+    interface CellPoint extends HeatmapPoint {
+      u: number
+      v: number
+      weight: number
+    }
+    let active: CellPoint[] = []
+
+    function rect() {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      const scale = Math.min(w / 2, h)
+      return { x: (w - 2 * scale) / 2, y: (h - scale) / 2, w: 2 * scale, h: scale }
+    }
+
+    function relayout() {
+      const r = rect()
+      mapRect.value = r
+      for (const p of active) {
+        p.x = r.x + p.u * r.w
+        p.y = r.y + p.v * r.h
+      }
+      heatmap.resize(el.clientWidth, el.clientHeight)
+    }
+    relayout()
+
+    const observer = new ResizeObserver(relayout)
+    observer.observe(el)
+
+    let ingested = 0
+    let frames = 0
+
+    function ingest(n: number) {
+      const t0 = performance.now()
+      const r = mapRect.value
+      const { pix, prob, alias: al, n: columns } = alias
+      for (let k = 0; k < n; k++) {
+        const col = (rand() * columns) | 0
+        const p = rand() < prob[col]! ? pix[col]! : pix[al[col]!]!
+        const px = p & (DENSITY_W - 1)
+        const py = p >> 10 // DENSITY_W = 1024
+        const cx = (px * CELL_W) >> 10
+        const cy = (py * CELL_H) >> 9
+        const cell = cy * CELL_W + cx
+        if (cellPoint[cell] === -1) {
+          const u = (cx + 0.5) / CELL_W
+          const v = (cy + 0.5) / CELL_H
+          cellPoint[cell] = active.length
+          active.push({ u, v, x: r.x + u * r.w, y: r.y + v * r.h, value: 0, weight: 0 })
+        }
+        active[cellPoint[cell]!]!.weight += 1
+      }
+      // The accumulation RT is rgba16float — raw counts (millions in hot
+      // cells) overflow half-float's 65504 max into Infinity and vanish.
+      // log2 keeps the field in range AND compresses the city/rural dynamic
+      // range so both stay visible under the auto max.
+      for (const p of active) p.value = Math.log2(p.weight + 1)
+      ingested += n
+      return performance.now() - t0
+    }
+
+    let ingestMs = 0
+    let updateMs = 0
+    app.ticker.add((ticker) => {
+      if (running.value && !done.value) {
+        const n = Math.min(rate.value, TARGET - ingested)
+        ingestMs = ingestMs * 0.9 + ingest(n) * 0.1
+        heatmap.setPoints(active)
+        if (ingested >= TARGET) done.value = true
+      }
+      const t0 = performance.now()
+      heatmap.update(app.renderer)
+      updateMs = updateMs * 0.9 + (performance.now() - t0) * 0.1
+
+      if (++frames % 15 === 0) {
+        stats.ingested = ingested
+        stats.cells = active.length
+        stats.fps = Math.round(1000 / ticker.deltaMS)
+        stats.updateMs = Math.round(updateMs * 100) / 100
+        stats.ingestMs = Math.round(ingestMs * 10) / 10
+      }
+    })
+
+    function reset() {
+      cellPoint.fill(-1)
+      active = []
+      ingested = 0
+      done.value = false
+      running.value = true
+      heatmap.clear()
+    }
+    resetFn = reset
+
+    // debug/e2e hook
+    ;(window as unknown as { __earth?: unknown }).__earth = {
+      app,
+      heatmap,
+      reset,
+      get ingested() {
+        return ingested
+      },
+    }
+
+    cleanup = () => {
+      observer.disconnect()
+      resetFn = undefined
+      delete (window as unknown as { __earth?: unknown }).__earth
+      app.destroy({ removeView: true }, { children: true })
+    }
+  } catch {
+    failed.value = true
+  }
+})
+
+onBeforeUnmount(() => {
+  cleanup?.()
+})
+</script>
+
+<template>
+  <div class="overflow-hidden rounded-xl border border-neutral-800 bg-[#060b14]">
+    <!-- canvas -->
+    <div ref="host" class="relative h-64 touch-none sm:h-[380px]">
+      <img
+        src="/data/earth-bg.webp"
+        alt=""
+        class="pointer-events-none absolute select-none"
+        :style="{ left: `${mapRect.x}px`, top: `${mapRect.y}px`, width: `${mapRect.w}px`, height: `${mapRect.h}px` }"
+      >
+      <div
+        v-if="failed"
+        class="absolute inset-0 flex items-center justify-center"
+      >
+        <span class="text-sm text-neutral-500">
+          Run <code class="font-mono">pnpm build</code> at the repo root to enable the live demo.
+        </span>
+      </div>
+      <span class="pointer-events-none absolute bottom-1 right-2 text-[10px] text-neutral-500">NASA Black Marble (Suomi NPP VIIRS)</span>
+    </div>
+
+    <!-- progress -->
+    <div class="h-0.5 w-full bg-neutral-800">
+      <div class="h-full bg-amber-400 transition-[width] duration-300" :style="{ width: `${progress}%` }" />
+    </div>
+
+    <!-- stats -->
+    <div
+      class="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-neutral-800 px-4 py-2.5 font-mono text-xs text-neutral-400"
+    >
+      <span><strong class="font-medium text-neutral-100">{{ formatCount(stats.ingested) }}</strong> / 1.00B points</span>
+      <span><strong class="font-medium text-neutral-100">{{ stats.fps }}</strong> fps</span>
+      <span><strong class="font-medium text-neutral-100">{{ stats.updateMs }}</strong> ms update</span>
+      <span><strong class="font-medium text-neutral-100">{{ (stats.cells / 1000).toFixed(1) }}k</strong> cells</span>
+      <span class="ml-auto hidden font-sans sm:inline" v-if="done">target reached — the field stays live</span>
+      <span class="ml-auto hidden font-sans sm:inline" v-else>ingest {{ formatCount(rate) }}/frame · {{ stats.ingestMs }} ms</span>
+    </div>
+
+    <!-- controls -->
+    <div
+      class="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-neutral-800 bg-neutral-900/40 px-4 py-3 text-sm"
+    >
+      <div class="flex items-center gap-3">
+        <span class="text-xs font-medium text-neutral-400">Ingest rate</span>
+        <div class="inline-flex rounded-lg border border-neutral-700 bg-neutral-950 p-0.5">
+          <button
+            v-for="r in RATES"
+            :key="r"
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="rate === r
+              ? 'bg-neutral-100 text-neutral-900'
+              : 'text-neutral-400 hover:text-neutral-100'"
+            @click="rate = r"
+          >
+            {{ formatCount(r) }}/frame
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-1 text-xs font-medium text-neutral-300 transition-colors hover:text-neutral-100"
+          @click="running = !running"
+        >
+          {{ running ? 'Pause' : 'Resume' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-1 text-xs font-medium text-neutral-300 transition-colors hover:text-neutral-100"
+          @click="resetFn?.()"
+        >
+          Reset
+        </button>
+      </div>
+    </div>
+  </div>
+</template>

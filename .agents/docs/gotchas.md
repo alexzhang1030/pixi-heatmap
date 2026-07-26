@@ -51,6 +51,14 @@ Three measurement artifacts cost real time during the trail-flicker hunt: the pl
 
 `estimateMaxIntensity` summing raw weights over radius-sized neighborhoods overestimates the true peak ~3–4× (the kernel `K(t)=max(0,1-t²)²` weights neighbors down). Normalized against that, everything but the hottest cell cores falls under the LUT alpha threshold → the heatmap renders as a mosaic of grid cells. The estimator must kernel-weight neighbors exactly like the GPU splat does (`src/data/aggregate.ts`).
 
+## rgba16float accumulation overflows at 65504 — scale weights before splatting
+
+The half-float RT clamps representable values at ~65504; a point (or aggregated cell) whose kernel-accumulated weight exceeds that becomes `Infinity` in the accumulation texture and the LUT lookup turns into garbage — the hot region renders **nothing**, which looks like "the heatmap is broken" exactly where the data is densest. Cell counts from streaming/binning pipelines hit this fast (the Earth demo's 0.5° cells reach millions). Feed normalized weights (e.g. `log2(count + 1)`, which also compresses city/rural dynamic range) and let the auto max normalize from there.
+
+## `setPoints()` every frame starves worker aggregation
+
+`setPoints` bumps the store epoch and drops in-flight aggregation results; a worker result always lands at least one frame after submission, so with per-frame `setPoints` **every** result arrives stale and is discarded — the field never splats, `maxIntensity` stays at its initial value, and the layer renders nothing while `update()` reports success (Earth demo, first version). Patterns that re-feed every frame must either use `worker: false` (sync aggregation is cheap for ≤~100k points) or the append-only `addPoint` path, which never bumps the epoch.
+
 ## Toolchain traps
 
 - pnpm 11: `onlyBuiltDependencies` was replaced by `allowBuilds` (map form) in `pnpm-workspace.yaml`; the old key is silently ignored and every `pnpm run` dies in the pre-run deps check with `ERR_PNPM_IGNORED_BUILDS`.

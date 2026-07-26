@@ -124,7 +124,7 @@ heatmap.setPoints(points) // 150k points, one call`
     <!-- header -->
     <header class="border-b border-neutral-200 dark:border-neutral-800">
       <div class="mx-auto flex h-14 max-w-3xl items-center gap-3 px-6">
-        <span class="font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">pixi-heatmap</span>
+        <span class="whitespace-nowrap font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">pixi-heatmap</span>
         <span class="rounded-full border border-neutral-200 px-2 py-0.5 font-mono text-[11px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
           v0.1.0
         </span>
@@ -133,6 +133,7 @@ heatmap.setPoints(points) // 150k points, one call`
           <a href="#playground" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Playground</a>
           <a href="#viewport" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Viewport</a>
           <a href="#examples" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Examples</a>
+          <a href="#stress" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">1B points</a>
           <a href="#api" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
           <a
             href="https://github.com/hyfdev/pixi-heatmap"
@@ -251,6 +252,22 @@ heatmap.setPoints(points) // 150k points, one call`
         </div>
         <div class="mt-4">
           <CodeBlock :code="realworldCode" lang="ts" twoslash />
+        </div>
+      </section>
+
+      <!-- streaming stress test -->
+      <section id="stress" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">One billion points</h2>
+        <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Streaming stress test: raw points are sampled from NASA Black Marble night-lights density,
+          binned client-side into 0.5° cells, and re-fed to the layer as weighted points every frame —
+          the GPU sees O(cells), while ingestion runs at up to 1M points/frame until the counter
+          hits one billion. Pick a rate and watch it climb.
+        </p>
+        <div class="mt-4">
+          <ClientOnly>
+            <EarthDemo />
+          </ClientOnly>
         </div>
       </section>
 
