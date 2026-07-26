@@ -191,7 +191,10 @@ export class IntensityPass {
     this.root.destroy({ children: true })
     this.stagingRoot.destroy({ children: false })
     this._cornerBuffer.destroy()
-    this._shader.destroy(true)
+    // Shader.from() returns cached GlProgram/GpuProgram objects shared by
+    // every heatmap layer. Destroy only this shader's bindings and keep the
+    // cached programs live for sibling layers.
+    this._shader.destroy()
   }
 
   private _createStagingSlot(): InstanceChunk {

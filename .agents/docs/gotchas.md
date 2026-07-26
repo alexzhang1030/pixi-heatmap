@@ -6,6 +6,14 @@ Traps already paid for, each with its why. Most are Pixi v8 / browser-GPU edge c
 
 Pixi 8's `renderer.destroy(true)` calls `GlobalResourceRegistry.release()`, which destroys the **globally shared** batch pool. Any other live `Application` on the page keeps `_batch` pointers into those destroyed batches and crashes on its next render (`Cannot read properties of null`). Always destroy with `app.destroy({ removeView: true }, { children: true })` — kills the renderer, skips the global pool release. (Cost: a pageerror every playground rebuild while the hero demo was alive.)
 
+## `Shader.from()` programs are shared across every layer
+
+Pixi caches `GlProgram` and `GpuProgram` by shader source. `Shader.destroy(true)` destroys those shared program objects, so removing one `HeatmapLayer` breaks every surviving layer with `Cannot read properties of null (reading 'aPosition')`. `IntensityPass` and `DecayPass` own their shader instances and bind groups while the cached programs stay process-wide; their cleanup uses `shader.destroy()`. `tests/lifecycle.test.ts` verifies that destroying one layer keeps both programs live for another.
+
+## Render-target resize must rebind filters before destroying old sources
+
+Pixi bind groups subscribe to every bound texture source and sampler. Destroying a source synchronously destroys its subscribed bind group, so `_resizeTargets()` must create and bind the new front target before destroying the old one. The decay pass may still sample either ping-pong target; destroy and recreate that pass around a resize. `tests/lifecycle.test.ts` covers both the plain and decay paths.
+
 ## Pixi 8.19 WebGPU hardcodes pipeline color format to `bgra8unorm`
 
 `GpuStateSystem.getColorTargets` ignores the active render target's format and the pipeline cache key excludes it. Rendering into an `rgba16float` RT produces invalid command buffers that Dawn **silently drops** — no console error, just nothing rendered. Fixed per-renderer-instance in `src/webgpu-pipeline-format.ts` (`ensureWebgpuPipelineFormats`): the adaptor records the active target format, `getColorTargets` uses it, cache nests per format. If Pixi fixes this upstream, the shim can go.

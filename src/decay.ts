@@ -110,6 +110,7 @@ export class DecayPass {
   destroy(): void {
     this.mesh.geometry.destroy(true)
     this.mesh.destroy()
-    this._shader.destroy(true)
+    // Shader.from() caches the programs across every decay pass.
+    this._shader.destroy()
   }
 }

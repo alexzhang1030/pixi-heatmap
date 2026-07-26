@@ -383,12 +383,12 @@ export class HeatmapLayer extends Container {
       this._frame.destroy({ children: false })
       this._decayPass?.destroy()
       this._decayPass = null
+      this._filter.destroy()
       this._rt?.destroy(true)
       this._rtBack?.destroy(true)
       this._rt = null
       this._rtBack = null
       this._lutTexture.destroy(true)
-      this._filter.destroy()
     }
 
     super.destroy(options)
@@ -828,8 +828,17 @@ export class HeatmapLayer extends Container {
   private _resizeTargets(): void {
     if (!this._rt) return
 
-    this._rt.destroy(true)
+    const previousRt = this._rt
+    const previousRtBack = this._rtBack
+
+    // The colorize and decay bind groups subscribe to their texture sources.
+    // Pixi destroys a bind group when a bound source is destroyed, so release
+    // the decay pass and bind the new front target before retiring either old
+    // ping-pong target.
+    this._decayPass?.destroy()
+    this._decayPass = null
     this._rt = this._createTarget()
+    this._rtBack = null
     this._rtDirty = true
     this._sprite.texture = this._rt
     this._filter.setIntensity(this._rt)
@@ -838,10 +847,8 @@ export class HeatmapLayer extends Container {
     this._intensity.root.scale.set(this._resolutionScale)
     this._intensity.stagingRoot.scale.set(this._resolutionScale)
 
-    if (this._rtBack) {
-      this._rtBack.destroy(true)
-      this._rtBack = null
-    }
+    previousRt.destroy(true)
+    previousRtBack?.destroy(true)
   }
 
   private _createTarget(): RenderTexture {
