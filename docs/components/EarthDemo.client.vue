@@ -161,7 +161,9 @@ onMounted(async () => {
     const heatmap: HeatmapLayerLike = new HeatmapLayer({
       width: WORLD_W,
       height: WORLD_H,
-      radius: 7,
+      // The radius stays screen-stable through viewport zoom. Four pixels
+      // keeps city corridors continuous while preserving individual hubs.
+      radius: 4,
       gradient: { 0: '#164e63', 0.4: '#d97706', 0.75: '#fbbf24', 1: '#fefce8' },
       maxIntensity: 'auto',
       minOpacity: 0.05,

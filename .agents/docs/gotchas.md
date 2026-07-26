@@ -59,6 +59,10 @@ The half-float RT clamps representable values at ~65504; a point (or aggregated 
 
 `setPoints` bumps the store epoch and drops in-flight aggregation results; a worker result always lands at least one frame after submission, so with per-frame `setPoints` **every** result arrives stale and is discarded — the field never splats, `maxIntensity` stays at its initial value, and the layer renders nothing while `update()` reports success (Earth demo, first version). Patterns that re-feed every frame must either use `worker: false` (sync aggregation is cheap for ≤~100k points) or the append-only `addPoint` path, which never bumps the epoch.
 
+## Earth stress-demo clarity depends on a 4 px screen-stable kernel
+
+`HeatmapLayer` tracks its world transform and keeps the configured radius in screen pixels through viewport zoom. A 7 px radius joins nearby city corridors into broad light masses at the full-world view. The Earth stress demo uses 4 px to preserve continuous corridors and distinct city hubs; 3 px begins to expose the 0.5° aggregation cells. Verify the visual balance at the full-world view and around 9× zoom.
+
 ## Toolchain traps
 
 - pnpm 11: `onlyBuiltDependencies` was replaced by `allowBuilds` (map form) in `pnpm-workspace.yaml`; the old key is silently ignored and every `pnpm run` dies in the pre-run deps check with `ERR_PNPM_IGNORED_BUILDS`.
