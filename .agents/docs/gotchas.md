@@ -26,6 +26,8 @@ Pixi bind groups subscribe to every bound texture source and sampler. Destroying
 
 Nuxt 4.5 currently reaches `brace-expansion@2.1.2` through `nitropack → archiver@7 → minimatch`, which triggers `GHSA-mh99-v99m-4gvg`. pnpm's audit repair pins every vulnerable range to `brace-expansion@^5.0.8`; `minimumReleaseAgeExclude` admits that urgent patch immediately. Keep the override until Nitro adopts an Archiver release whose own dependency tree resolves to the patched line. The docs toolchain already requires Node 20.19+ or 22.12+, satisfying brace-expansion 5's engine.
 
+`pnpm/action-setup` reads the exact `pnpm@11.17.0` version from package.json. Its workflow step leaves `version` unset; declaring a second major-only value makes the action stop before dependency installation with “Multiple versions of pnpm specified.”
+
 ## Browser probes use demo-specific hooks
 
 The docs page runs several independent Pixi applications: `window.__playground` owns the Playground, `window.__hm` owns the viewport map, and `window.__earth` owns the billion-point demo. Browser checks scope controls and stats to the matching section, then wait for the hook's `backend` or `mode` to confirm an asynchronous rebuild. A page-wide first-button query paired with `window.__hm` once made a claimed Playground WebGPU check exercise the WebGL viewport app.
