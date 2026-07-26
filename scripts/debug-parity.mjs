@@ -1,6 +1,6 @@
 // Fair aggregation on/off comparison: same seeded dataset, same app, manual
 // layers driven exactly like the playground drives its layer (ticker ->
-// layer.update(renderer)). Dumps filterMax, raw RT peak (weightScale/1000
+// layer.update(renderer)). Dumps max intensity, raw RT peak (weightScale/1000
 // trick), update() timing, and colorized screenshots for both paths.
 import puppeteer from 'puppeteer-core';
 import { writeFileSync } from 'node:fs';
@@ -146,7 +146,7 @@ async function runPass(backend, count, aggregation) {
       layer._intensity.weightScale = 1 / 1000;
       layer._fullSplatNeeded = true;
       layer.update(app.renderer);
-      const SpriteC = layer._sprite.constructor;
+      const SpriteC = hm.pixi.Sprite;
       const rawSprite = new SpriteC(layer._rt);
       rawSprite.width = app.screen.width;
       rawSprite.height = app.screen.height;

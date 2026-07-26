@@ -17,7 +17,7 @@
   </head>
   <body>
     <script type="module">
-      import { Application } from 'pixi.js'
+      import { Application, Sprite } from 'pixi.js'
       import { HeatmapLayer } from 'pixi-heatmap'
 
       const params = new URLSearchParams(location.search)
@@ -47,12 +47,17 @@
       })
       app.stage.addChild(heatmap)
 
+      let rawSprite
       if (params.get('raw') === '1') {
-        // bypass the colorize filter: draw the raw accumulation texture
+        // draw the raw accumulation texture through a plain sprite
         setTimeout(() => {
-          heatmap._sprite.filters = []
+          rawSprite = new Sprite(heatmap._rt)
+          rawSprite.width = 720
+          rawSprite.height = 400
           const tint = params.get('tint')
-          if (tint) heatmap._sprite.tint = Number(tint)
+          if (tint) rawSprite.tint = Number(tint)
+          heatmap.visible = false
+          app.stage.addChild(rawSprite)
         }, 1000)
       }
 
@@ -64,6 +69,7 @@
         frames++
         if (burst > 0 && frames > burst) {
           heatmap.update(app.renderer)
+          if (rawSprite) rawSprite.texture = heatmap._rt
           return
         }
         heatmap.addPoint({
@@ -72,6 +78,7 @@
           value: 1,
         })
         heatmap.update(app.renderer)
+        if (rawSprite) rawSprite.texture = heatmap._rt
       })
 
       window.__hm = { app, heatmap }

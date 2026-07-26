@@ -10,26 +10,28 @@ Pixi 8's `renderer.destroy(true)` calls `GlobalResourceRegistry.release()`, whic
 
 Pixi caches `GlProgram` and `GpuProgram` by shader source. `Shader.destroy(true)` destroys those shared program objects, so removing one `HeatmapLayer` breaks every surviving layer with `Cannot read properties of null (reading 'aPosition')`. `IntensityPass` and `DecayPass` own their shader instances and bind groups while the cached programs stay process-wide; their cleanup uses `shader.destroy()`. `tests/lifecycle.test.ts` verifies that destroying one layer keeps both programs live for another.
 
-## Render-target resize must rebind filters before destroying old sources
+## Render-target resize must rebind display resources before destroying old sources
 
-Pixi bind groups subscribe to every bound texture source and sampler. Destroying a source synchronously destroys its subscribed bind group, so `_resizeTargets()` must create and bind the new front target before destroying the old one. The decay pass may still sample either ping-pong target; destroy and recreate that pass around a resize. `tests/lifecycle.test.ts` covers both the plain and decay paths.
+Pixi bind groups subscribe to every bound texture source and sampler. Destroying a source synchronously destroys its subscribed bind group, so `_resizeTargets()` creates and binds the new front target before destroying the old one. The decay pass may still sample either ping-pong target; resize recreates that pass. `tests/lifecycle.test.ts` covers both the plain and decay paths, including the direct colorize mesh's resized geometry.
 
 ## Pixi 8.19 WebGPU hardcodes pipeline color format to `bgra8unorm`
 
 `GpuStateSystem.getColorTargets` ignores the active render target's format and the pipeline cache key excludes it. Rendering into an `rgba16float` RT produces invalid command buffers that Dawn **silently drops** — no console error, just nothing rendered. Fixed per-renderer-instance in `src/webgpu-pipeline-format.ts` (`ensureWebgpuPipelineFormats`): the adaptor records the active target format, `getColorTargets` uses it, cache nests per format. If Pixi fixes this upstream, the shim can go.
 
-## WebGPU vertex attribute offsets cap at 2048 bytes
+## Instance chunks balance driver safety, draw calls, and memory
 
-`maxVertexBufferArrayStride` limits attribute `offset` — so 512-instance chunks expressed as byte offsets into one master buffer (6144, 12288, …) fail pipeline creation on WebGPU while WebGL tolerates it. Each chunk must own its own 512-instance vertex buffer with offsets 0/8 only (`src/intensity/IntensityPass.ts`).
+`maxVertexBufferArrayStride` limits attribute `offset`, so byte offsets into one master buffer fail pipeline creation on WebGPU once they exceed 2048. Each chunk owns a vertex buffer with attribute offsets 0/8. Desktop capacity grows geometrically to 262,144 instances per chunk; 150k points therefore use one accumulation draw. iOS stays at 512 because affected WebKit drivers drop larger instanced draws. A fourfold count reduction shrinks the active buffer, and excess chunks retire with one spare at most (`src/intensity/IntensityPass.ts`).
 
 ## Headless-Chrome GPU readback lies
 
 - `extract.pixels` on an `rgba16float` RT or a WebGPU canvas returns all zeros (compositor/readback paths), even when the render is correct. Verify output via `extract.base64` → decode through an `Image` + 2d canvas instead.
 - Screenshots of GPU canvases in headless Chrome can be blank with `preserveDrawingBuffer: false` — same reason. Never conclude "renders nothing" from a blank screenshot alone.
 
-## Filter frame is screen-clipped — never sample an external texture with raw `aPosition`
+## A direct colorize mesh removes the filter capture draw
 
-A custom filter's quad covers the filter frame, and the filter system **clips that frame to the screen**. Sampling a directly-bound texture (like our accumulation RT) with `vIntensityUv = aPosition` stretches the whole texture over the *clipped* frame — the field shifts/squishes whenever the layer extends past the screen (zoomed into a pixi-viewport, panned halfway off-canvas). Symptom signature: content tracks scale but ignores pan, and the error grows away from the screen center. Fix is the displacement-filter pattern: override `apply()`, call `filterManager.calculateSpriteMatrix(uniforms.uFilterMatrix, sprite)` (computed at draw time with fresh transforms) and sample via `(uFilterMatrix * vec3(filterTextureCoord(), 1.0)).xy` (`src/ColorizeFilter.ts`). Diagnosis detour that cost hours: `renderer.extract.canvas(stage)` renders the stage's *bounds*, not the screen — pixel centroids from it are garbage for transform verification. Use a same-task `app.render()` + `gl.readPixels` instead (works despite `preserveDrawingBuffer: false`).
+Pixi's filter system captures its input before running a custom filter, which adds a display draw. `HeatmapLayer` uses `ColorizeMesh`: a layer-sized quad samples the accumulation RT directly in local UVs, so transforms, clipping, tint, and alpha stay in the normal scene graph while the display costs one draw. The mesh starts non-renderable until the first accumulation target is bound, preventing its bootstrap `Texture.WHITE` from painting a false field before the first `update()`. `clear()` and exhausted decay history hide it again. The exported `ColorizeFilter` remains useful for external filter composition; its screen-clipped frame requires `calculateSpriteMatrix()` to map filter UVs back into the bound intensity texture.
+
+`renderer.extract.canvas(stage)` renders the stage's bounds, so transform verification uses a same-task `app.render()` plus screen readback or screenshots. Headless half-float readback follows the caveat below.
 
 ## `decay` option is the fraction LOST per frame, not the retention factor
 `options.decay = 0.02` means "remove 2% per frame" — the decay shader must multiply by `1 - decay`. Passing `decay` straight through as the multiplier wipes the field to ~2% every frame and looks exactly like random flickering. The semantic lives in `src/types.ts`; `HeatmapLayer._runDecay` does the inversion.
@@ -50,6 +52,12 @@ The decay pass once became a child of a shared "frame" container (to fuse the fr
 - Pending results between frames need a **queue**, not a slot: a fast worker delivers several results per frame gap, and a slot drops all but the last while the cursor advances.
 - Advance the coverage cursor at *landing* time; jobs sent while an earlier one is in flight then start where it ends instead of double-covering its tail.
 - The sync fallback path must copy out of its shared scratch buffer before queueing — a second submit in the same frame would overwrite the first result.
+
+The sync copy uses a bounded reusable pool. A direct `Float32Array.slice()` here creates steady garbage for inline streaming aggregation.
+
+## Generation stamps must wrap inside the `Int32Array` domain
+
+Aggregation scratch stamps live in `Int32Array`, while JavaScript counters continue past signed 32-bit range. Comparing `2147483648` to the stored `-2147483648` makes every repeated cell look vacant within that call and duplicates output cells. `nextScratchGeneration()` clears stamps and returns to generation 1 before the signed wrap; `tests/aggregate.test.ts` pins the boundary.
 
 ## Measuring "flicker": separate the driver from the library
 

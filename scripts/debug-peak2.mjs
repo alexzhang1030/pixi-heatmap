@@ -99,7 +99,7 @@ const out = await page.evaluate(() => {
     rawPeakAtCentroids: Math.round(rawPeak * 100) / 100,
     aggPeakAtCentroids: Math.round(aggPeak * 100) / 100,
     ratio: Math.round((aggPeak / rawPeak) * 100) / 100,
-    filterMax: Math.round(heatmap._filter.max * 100) / 100,
+    colorizeMax: Math.round(heatmap._colorize.max * 100) / 100,
   };
 });
 console.log(JSON.stringify(out, null, 2));

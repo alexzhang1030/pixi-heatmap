@@ -3,7 +3,10 @@ import { aggregatePoints, createAggregationScratch } from "../data/aggregate"
 import type { AggregateJob, AggregateResult } from "../data/worker/protocol"
 
 interface WorkerScope {
-  onmessage: (event: MessageEvent<AggregateJob>) => void | null
+  addEventListener(
+    type: "message",
+    listener: (event: MessageEvent<AggregateJob>) => void,
+  ): void
   postMessage(message: AggregateResult, transfer: Transferable[]): void
 }
 
@@ -13,7 +16,7 @@ const scope =
 if (scope) {
   const scratch = createAggregationScratch()
 
-  scope.onmessage = (event) => {
+  scope.addEventListener("message", (event) => {
     const job = event.data
 
     if (job.type !== "aggregate") return
@@ -38,7 +41,5 @@ if (scope) {
     }
 
     scope.postMessage(result, [job.points, job.out])
-  }
+  })
 }
-
-export {}

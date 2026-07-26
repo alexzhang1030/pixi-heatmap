@@ -41,11 +41,11 @@ await saveDataUrl(raw, 'scripts/shot-raw-field.png');
 // 2. Display with uMax forced low (saturate everything above small threshold).
 const saturated = await page.evaluate(async () => {
   const { app, heatmap } = window.__hm;
-  const saved = heatmap._filter.max;
-  heatmap._filter.max = saved / 30;
+  const saved = heatmap._colorize.max;
+  heatmap._colorize.max = saved / 30;
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const url = await app.renderer.extract.base64(app.stage);
-  heatmap._filter.max = saved;
+  heatmap._colorize.max = saved;
   return url;
 });
 await saveDataUrl(saturated, 'scripts/shot-saturated.png');
@@ -69,7 +69,7 @@ const stats = await page.evaluate(() => {
     maxW,
     top10: weights.slice(0, 10).map((w) => Math.round(w)),
     medianW: weights[Math.floor(count / 2)],
-    filterMax: heatmap._filter.max,
+    colorizeMax: heatmap._colorize.max,
     storeSample: Array.from(data.slice(0, 9)),
   };
 });

@@ -85,6 +85,26 @@ function readPrograms(layer: HeatmapLayer) {
 }
 
 describe("HeatmapLayer lifecycle", () => {
+  it("draws the direct colorize mesh only after data reaches a target", () => {
+    const layer = new HeatmapLayer({ width: 100, height: 80 })
+    const display = layer.getChildByLabel("heatmap-colorize") as {
+      filters?: unknown[] | null
+      renderable: boolean
+    } | null
+
+    expect(display).toBeTruthy()
+    expect(display?.filters ?? []).toHaveLength(0)
+    expect(display?.renderable).toBe(false)
+
+    layer.setRaw(new Float32Array([20, 20, 1]))
+    layer.update(stubRenderer)
+    expect(display?.renderable).toBe(true)
+
+    layer.clear()
+    expect(display?.renderable).toBe(false)
+    layer.destroy()
+  })
+
   it("clears visible splats when clear() empties the layer", () => {
     const { renderer, renders } = createRecordingRenderer()
     const layer = new HeatmapLayer({
@@ -146,6 +166,37 @@ describe("HeatmapLayer lifecycle", () => {
     layer.destroy()
   })
 
+  it("reuses synchronous aggregation result buffers", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: true,
+      worker: false,
+    })
+    const first = [
+      { x: 10, y: 10, value: 1 },
+      { x: 20, y: 20, value: 1 },
+    ]
+
+    layer.setPoints(first)
+    layer.update(stubRenderer)
+
+    const pool = Reflect.get(layer, "_syncResultPool") as Float32Array[]
+
+    expect(pool).toHaveLength(1)
+    const reused = pool[0]
+
+    layer.setPoints([
+      { x: 30, y: 30, value: 1 },
+      { x: 40, y: 40, value: 1 },
+    ])
+    layer.update(stubRenderer)
+
+    expect(pool).toHaveLength(1)
+    expect(pool[0]).toBe(reused)
+    layer.destroy()
+  })
+
   it("accepts interleaved typed points without object projection", () => {
     const layer = new HeatmapLayer({
       width: 100,
@@ -169,11 +220,14 @@ describe("HeatmapLayer lifecycle", () => {
 
     layer.setRaw(new Float32Array(150_000 * 3), 150_000)
     layer.update(stubRenderer)
+    const intensity = Reflect.get(layer, "_intensity") as object
+    const chunks = Reflect.get(intensity, "_chunks") as unknown[]
+
+    expect(chunks).toHaveLength(1)
+
     layer.setRaw(new Float32Array(1_000 * 3), 1_000)
     layer.update(stubRenderer)
 
-    const intensity = Reflect.get(layer, "_intensity") as object
-    const chunks = Reflect.get(intensity, "_chunks") as unknown[]
     const store = Reflect.get(layer, "_store") as { capacity: number }
 
     expect(chunks.length).toBeLessThanOrEqual(6)
@@ -221,7 +275,7 @@ describe("HeatmapLayer lifecycle", () => {
     layer.destroy()
   })
 
-  it("keeps the colorize filter live when resizing its render target", () => {
+  it("keeps the colorize mesh live when resizing its render target", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 
     layer.update(stubRenderer)
@@ -229,6 +283,13 @@ describe("HeatmapLayer lifecycle", () => {
     expect(() => layer.resize(120, 80)).not.toThrow()
     expect(() => layer.update(stubRenderer)).not.toThrow()
 
+    const display = layer.getChildByLabel("heatmap-colorize") as unknown as {
+      geometry: { positions: Float32Array }
+    }
+
+    expect(Array.from(display.geometry.positions)).toEqual([
+      0, 0, 120, 0, 120, 80, 0, 80,
+    ])
     layer.destroy()
   })
 

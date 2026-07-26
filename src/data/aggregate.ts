@@ -98,10 +98,7 @@ function getDenseLayout(
   return { minCellX, minCellY, columns, rows, cells }
 }
 
-function ensureDenseCapacity(
-  scratch: AggregationScratch,
-  cells: number,
-): void {
+function ensureDenseCapacity(scratch: AggregationScratch, cells: number): void {
   if (scratch.denseSlot.length >= cells) return
 
   const buffer = new ArrayBuffer(nextPowerOfTwo(cells) * 4)
@@ -132,6 +129,21 @@ function ensureScratchCapacity(
 
 function hashCell(cx: number, cy: number): number {
   return (Math.imul(cx, 0x8da6b343) ^ Math.imul(cy, 0xd8163841)) >>> 0
+}
+
+function nextScratchGeneration(scratch: AggregationScratch): number {
+  const generation = (scratch.generation + 1) | 0
+
+  if (generation <= 0) {
+    scratch.stamp.fill(0)
+    scratch.generation = 1
+
+    return 1
+  }
+
+  scratch.generation = generation
+
+  return generation
 }
 
 /**
@@ -240,7 +252,7 @@ function aggregatePointsHash(
 
   const { cellX, cellY, slot, stamp } = scratch
   const mask = slot.length - 1
-  const generation = ++scratch.generation
+  const generation = nextScratchGeneration(scratch)
   const invCell = 1 / cellSize
 
   let outCount = 0
@@ -446,7 +458,7 @@ function estimateMaxIntensityHash(
 
   const { cellX, cellY, sum, stamp } = scratch
   const mask = stamp.length - 1
-  const generation = ++scratch.generation
+  const generation = nextScratchGeneration(scratch)
   const invCell = ESTIMATE_WINDOW / Math.max(1e-6, radius)
   const tapSize = ESTIMATE_WINDOW * 2 + 1
 
@@ -487,7 +499,9 @@ function estimateMaxIntensityHash(
     for (let dx = -ESTIMATE_WINDOW; dx <= ESTIMATE_WINDOW; dx++) {
       for (let dy = -ESTIMATE_WINDOW; dy <= ESTIMATE_WINDOW; dy++) {
         const tap =
-          ESTIMATE_TAPS[(dx + ESTIMATE_WINDOW) * tapSize + (dy + ESTIMATE_WINDOW)]!
+          ESTIMATE_TAPS[
+            (dx + ESTIMATE_WINDOW) * tapSize + (dy + ESTIMATE_WINDOW)
+          ]!
 
         if (tap === 0) continue
 

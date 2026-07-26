@@ -60,12 +60,7 @@ describe("aggregatePoints", () => {
   })
 
   it("falls back to the hash path when a point lies outside the bounds", () => {
-    const input = new Float32Array([
-      2, 3, 1,
-      5, 6, 2,
-      -1, 7, 3,
-      20, 10, 4,
-    ])
+    const input = new Float32Array([2, 3, 1, 5, 6, 2, -1, 7, 3, 20, 10, 4])
     const expected = new Float32Array(input.length)
     const actual = new Float32Array(input.length)
     const expectedCount = aggregatePoints(
@@ -156,6 +151,18 @@ describe("aggregatePoints", () => {
     const second = aggregatePoints(input, 100, 1, out, scratch)
 
     expect(second).toBe(100)
+  })
+
+  it("resets generation stamps before the signed-int wrap", () => {
+    const scratch = createAggregationScratch()
+    const input = new Float32Array([1, 1, 2, 2, 2, 3])
+    const out = new Float32Array(input.length)
+
+    scratch.generation = 0x7fffffff
+
+    expect(aggregatePoints(input, 2, 10, out, scratch)).toBe(1)
+    expect(out[2]).toBe(5)
+    expect(scratch.generation).toBe(1)
   })
 })
 

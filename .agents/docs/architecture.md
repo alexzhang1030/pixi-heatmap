@@ -6,17 +6,18 @@ Two layers, one code path for both GPU backends.
 data layer (optionally in a Worker)     GPU layer (main thread, Pixi v8)
 ┌──────────────────┐                  ┌────────────────────────────────────┐
 │ PointStore        │  dirty ranges  │ IntensityPass                       │
-│  Float32Array     │────────────────▶│  instanced quads (512/chunk)        │
-│ GridAggregator    │  transferable   │  compact quadratic kernel in FS,    │
-│  spatial hash +   │  double-buffer  │  blendMode 'add'                    │
-│  weighted centroid│                 │  → RenderTexture rgba16float        │
-└──────────────────┘                  │  (adaptive resolution 0.25–1.0×)    │
-                                      │  R = density, A = count             │
+│  Float32Array +   │────────────────▶│  instanced quads                    │
+│  birth frames     │  transferable   │  262,144/draw desktop, 512 iOS     │
+│ GridAggregator    │  double-buffer  │  compact quadratic kernel in FS,    │
+│  bounded dense or │                 │  blendMode 'add'                    │
+│  exact hash grid  │                 │  → RenderTexture rgba16float        │
+│  weighted centroid│                 │  (adaptive resolution 0.25–1.0×)    │
+└──────────────────┘                  │                                    │
+                                      │  R = density, G = count             │
                                       │ DecayPass (optional multiply)       │
-                                      │ ColorizeFilter (LUT 256×1,          │
-                                      │  alpha-fade threshold, uMax, frame→ │
-                                      │  intensity map via sprite matrix)   │
-                                      │ AdaptiveController (rAF EMA loop)   │
+                                      │ ColorizeMesh (one direct draw,       │
+                                      │  LUT 256×1, alpha threshold, uMax)  │
+                                      │ AdaptiveController (frame-time EMA) │
                                       └────────────────────────────────────┘
 ```
 
@@ -24,8 +25,11 @@ Boundary rationale:
 
 - **Data/GPU split at the buffer boundary** — the only thing crossing is typed-array ranges. That is what makes the Worker optional rather than architectural: the same pure aggregation module runs on either side.
 - **GL stays on the main thread; Workers only prepare data** — Safari's worker-WebGL support is unreliable (2D-only OffscreenCanvas in 16.4), and Pixi's WebWorkerAdapter can't save us there.
-- **Two render passes, not N** — splat accumulation into a half-float RT, then one LUT colorize. Every production heatmap (mapbox-gl, deck.gl) converged on this; fill rate is the only scarce resource, so the accumulation RT is adaptive-resolution (0.25–1.0×) with bilinear upscale.
-- **Instanced quads chunked at 512 instances** — iOS ≤16 silently renders nothing above 507 instances (three.js #32597); chunking costs nothing (same-pipeline draw calls are cheap) and dodges the bug class.
+- **Two GPU draws for a 150k-point desktop replacement** — one large instanced splat into a half-float RT, then one direct LUT mesh. The direct display mesh samples the accumulation RT in layer-local UVs and removes Pixi's filter input-capture draw. Constructed, cleared, and exhausted layers keep the display mesh non-renderable, so an empty frame adds zero draws.
+- **Instance capacity follows the dataset** — desktop buffers grow from 512 to 262,144 instances per draw, reducing 150k points to one splat draw. iOS uses a 512-instance ceiling for the historical WebKit instancing limit. A fourfold size reduction triggers a geometric shrink.
+- **Aggregation chooses a bounded dense grid or exact hash fallback** — in-bounds pixel worlds use generation-stamped typed arrays; unbounded or out-of-range coordinates use the exact spatial hash. Both paths preserve insertion order and float results.
+- **Typed replacement is a first-class boundary** — `setRaw(Float32Array, count?)` copies interleaved triples directly into `PointStore`; object projection stays available through `setPoints`.
+- **Synchronous aggregation owns a bounded result pool** — results copy out of the shared aggregation scratch so same-frame jobs stay independent, then return to a four-buffer best-fit pool after staging. Repeated inline aggregation reaches a zero-allocation steady state.
 - **Normalization is manual-first (`maxIntensity`)** — deck.gl's auto max-reduction costs 50–100 ms at 2048²; ours is debounced and off the hot path.
 
 Deep research backing these choices lives in the session plan (mapbox/deck.gl/kepler.gl internals, TBDR fill-rate analysis, float-format support matrices from web3dsurvey).
@@ -36,7 +40,11 @@ Deep research backing these choices lives in the session plan (mapbox/deck.gl/ke
 
 By default the layer auto-tracks its `worldTransform` scale every `update()` (column length `sqrt(a²+b²)` — rotation-invariant, so viewport rotation is free) and re-splats on >0.1% relative change. That is what makes pixi-viewport zero-configuration: pan and rotation need nothing, zoom follows automatically. `setZoom()` pins the value and disables tracking; `resumeAutoZoom()` re-enables it. Re-splat on zoom change is inherent to screen stability — every screen-stable heatmap pays it.
 
-With `maxIntensity: "auto"`, the normalization estimate **follows the zoom-driven radius change**: the moment the radius changes, the current max is rescaled by `(r_new/r_old)²` — the auto max comes from the hottest kernel-weighted neighborhood, and that peak scales ~ r² with the kernel radius (dense data — exactly the cells that produce the max). This instant rescale is what keeps a zoom stream from pulsing: without it the max only catches up in 250 ms throttle steps and the whole field oscillates saturated↔dim at the throttle cadence. The throttled re-estimate (250 ms during streams) plus one trailing estimate once the zoom has settled 150 ms (`_autoMaxPending` flushed in `_render`) converge the r² approximation to the true value. In the float format both the rescale and the correction are uniform updates only; `rgba8unorm` needs the re-splat the zoom change already schedules.
+With `maxIntensity: "auto"`, the normalization estimate **follows the zoom-driven radius change**: the moment the radius changes, the current max is rescaled by `(r_new/r_old)²` — the auto max comes from the hottest kernel-weighted neighborhood, and that peak scales ~ r² with the kernel radius (dense data — exactly the cells that produce the max). The throttled re-estimate (250 ms during streams) plus one trailing estimate once the zoom has settled 150 ms (`_autoMaxPending` flushed in `_render`) converge the r² approximation to the true value. Repeated typed-array replacements share the same throttle, keeping the estimator out of a streaming frame's hot path. In the float format both the rescale and the correction are uniform updates only; `rgba8unorm` uses the re-splat the zoom change already schedules.
+
+## Decay history survives rebuilds
+
+`PointStore` records each point's birth frame. A radius, zoom, resize, or adaptive-resolution rebuild multiplies retained source weights by `retention^age` before re-splatting, so the reconstructed field matches the current ping-pong texture. Every 60 decay frames, contributions below the active texture format's precision floor are removed and the surviving history is rebased to the current frame.
 
 ## The layer's width/height are also its accumulation-texture size
 

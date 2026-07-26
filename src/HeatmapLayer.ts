@@ -1,9 +1,9 @@
-import { Container, RenderTexture, Sprite, Texture } from "pixi.js"
+import { Container, RenderTexture, Texture } from "pixi.js"
 
 import type { DestroyOptions, Renderer, TextureSource } from "pixi.js"
 
 import { AdaptiveResolution } from "./adaptive"
-import { ColorizeFilter } from "./ColorizeFilter"
+import { ColorizeMesh } from "./ColorizeMesh"
 import {
   aggregatePoints,
   createAggregationScratch,
@@ -13,8 +13,12 @@ import { PointStore } from "./data/point-store"
 import { createHeatmapWorker, WorkerAggregator } from "./data/worker/bridge"
 import { DecayPass } from "./decay"
 import { buildLutData, createGradientTexture, LUT_SIZE } from "./gradient"
-import { IntensityPass, INSTANCE_CHUNK_SIZE } from "./intensity/IntensityPass"
-import { resolveOptions } from "./types"
+import { IntensityPass } from "./intensity/IntensityPass"
+import {
+  assertPositiveFinite,
+  assertUnitInterval,
+  resolveOptions,
+} from "./types"
 import { ensureWebgpuPipelineFormats } from "./webgpu-pipeline-format"
 
 import type { AggregationBounds, AggregationScratch } from "./data/aggregate"
@@ -32,6 +36,8 @@ type ReleaseFn = () => void
 const DECAY_COMPACTION_INTERVAL = 60
 const FLOAT16_MIN_SUBNORMAL = 2 ** -24
 const UNORM8_HALF_STEP = 0.5 / 255
+const SYNC_RESULT_POOL_LIMIT = 4
+const SYNC_RESULT_MIN_POINTS = 1024
 
 interface PendingResult {
   data: Float32Array
@@ -62,8 +68,7 @@ export class HeatmapLayer extends Container {
   private readonly _aggregationCellSizeFollowsRadius: boolean
   private readonly _store = new PointStore()
   private readonly _intensity: IntensityPass
-  private readonly _filter: ColorizeFilter
-  private readonly _sprite: Sprite
+  private readonly _colorize: ColorizeMesh
   /**
    * Single render-group for the frame's splat writes into the accumulation
    * RT (full chunk splat + staged appends). Children are toggled, never
@@ -88,6 +93,7 @@ export class HeatmapLayer extends Container {
   private _zoom = 1
   private _maxIntensity: number
   private _aggOut = new Float32Array(0)
+  private readonly _syncResultPool: Float32Array[] = []
   private _decayFrame = 0
   private _lastDecayCompactionFrame = 0
   private _resourcesDestroyed = false
@@ -123,8 +129,9 @@ export class HeatmapLayer extends Container {
   private _epoch = 0
   private _rtDirty = true
   private _autoZoom = true
-  private _lastAutoMaxEstimate = 0
+  private _lastAutoMaxEstimate = Number.NEGATIVE_INFINITY
   private _autoMaxPending = false
+  private _autoMaxDueAt = 0
   private _lastZoomChangeAt = 0
   private _rendering = false
   private _lastFrameTime = -1
@@ -158,16 +165,16 @@ export class HeatmapLayer extends Container {
       ),
     )
 
-    this._sprite = new Sprite()
-    this._filter = new ColorizeFilter({
+    this._colorize = new ColorizeMesh({
+      width: this._options.width,
+      height: this._options.height,
       lut: this._lutTexture,
       intensity: Texture.WHITE,
-      sprite: this._sprite,
       max: this._maxIntensity,
       mode: this._options.aggregationMode === "mean" ? 1 : 0,
     })
-    this._sprite.filters = [this._filter]
-    this.addChild(this._sprite)
+    this.addChild(this._colorize.mesh)
+    this._colorize.mesh.renderable = false
 
     if (this._options.resolution === "adaptive") {
       this._adaptive = new AdaptiveResolution()
@@ -216,7 +223,11 @@ export class HeatmapLayer extends Container {
     this._store.setPoints(points, this._decayFrame)
     this._resetAggregationSync()
     this._fullSplatNeeded = true
-    if (points.length === 0) this._prepareEmptyField()
+    if (points.length === 0) {
+      this._prepareEmptyField()
+    } else {
+      this._syncColorizeVisibility()
+    }
   }
 
   /**
@@ -230,7 +241,11 @@ export class HeatmapLayer extends Container {
     this._store.setRaw(points, count, this._decayFrame)
     this._resetAggregationSync()
     this._fullSplatNeeded = true
-    if (count === 0) this._prepareEmptyField()
+    if (count === 0) {
+      this._prepareEmptyField()
+    } else {
+      this._syncColorizeVisibility()
+    }
   }
 
   addPoint(point: HeatmapPoint): void {
@@ -240,6 +255,7 @@ export class HeatmapLayer extends Container {
         : this._decayFrame
 
     this._store.addPoint(point, bornFrame)
+    this._syncColorizeVisibility()
   }
 
   clear(): void {
@@ -253,7 +269,12 @@ export class HeatmapLayer extends Container {
     this._incrementalMin = -1
     this._incrementalMax = -1
     this._fullSplatNeeded = true
+    this._colorize.mesh.renderable = false
     if (this._options.maxIntensity === "auto") this._applyMaxIntensity(1)
+  }
+
+  private _syncColorizeVisibility(): void {
+    this._colorize.mesh.renderable = this._rt !== null && this._store.count > 0
   }
 
   /**
@@ -288,6 +309,7 @@ export class HeatmapLayer extends Container {
    * Calling setZoom() switches off that tracking and pins the zoom manually.
    */
   setZoom(zoom: number): void {
+    assertPositiveFinite("zoom", zoom)
     this._autoZoom = false
     this._setZoom(zoom)
   }
@@ -310,7 +332,7 @@ export class HeatmapLayer extends Container {
     // for the old radius no longer matches the field — re-estimate. During
     // a zoom stream this is throttled; a trailing run lands once the zoom
     // settles (see _render).
-    this._updateAutoMaxThrottled()
+    this._updateAutoMaxThrottled(150)
     this._fullSplatNeeded = true
   }
 
@@ -354,6 +376,7 @@ export class HeatmapLayer extends Container {
   }
 
   setRadius(radius: number): void {
+    assertPositiveFinite("radius", radius)
     if (radius === this._options.radius) return
 
     const previousRadius = this._intensity.radius
@@ -369,7 +392,7 @@ export class HeatmapLayer extends Container {
       this._resetAggregationSync()
       this._appendsSinceSync = true
     } else {
-      this._updateAutoMaxThrottled()
+      this._updateAutoMaxThrottled(150)
     }
     this._fullSplatNeeded = true
   }
@@ -380,15 +403,21 @@ export class HeatmapLayer extends Container {
   }
 
   setMinOpacity(minOpacity: number): void {
+    assertUnitInterval("minOpacity", minOpacity)
     this._options.minOpacity = minOpacity
     this._rebuildLut()
   }
 
   setMaxIntensity(maxIntensity: number | "auto"): void {
+    if (typeof maxIntensity === "number") {
+      assertPositiveFinite("maxIntensity", maxIntensity)
+    }
     this._options.maxIntensity = maxIntensity
 
     if (maxIntensity !== "auto") {
       this._applyMaxIntensity(maxIntensity)
+      this._autoMaxPending = false
+      this._autoMaxDueAt = 0
     } else if (this._options.aggregation && this._store.count > 0) {
       this._resetAggregationSync()
       this._appendsSinceSync = true
@@ -399,6 +428,8 @@ export class HeatmapLayer extends Container {
   }
 
   resize(width: number, height: number): void {
+    assertPositiveFinite("width", width)
+    assertPositiveFinite("height", height)
     if (width === this._options.width && height === this._options.height) return
 
     this._options.width = width
@@ -448,13 +479,15 @@ export class HeatmapLayer extends Container {
       this._resourcesDestroyed = true
       this.detach()
       this._releasePending()
+      this._syncResultPool.length = 0
       this._aggregator?.dispose()
       this._aggregator = null
       this._intensity.destroy()
       this._frame.destroy({ children: false })
       this._decayPass?.destroy()
       this._decayPass = null
-      this._filter.destroy()
+      this.removeChild(this._colorize.mesh)
+      this._colorize.destroy()
       this._rt?.destroy(true)
       this._rtBack?.destroy(true)
       this._rt = null
@@ -507,7 +540,10 @@ export class HeatmapLayer extends Container {
           !this._fullSplatNeeded &&
           this._aggTailStart > 0
 
-        this._submitAggregation(incremental ? this._aggTailStart : 0, incremental)
+        this._submitAggregation(
+          incremental ? this._aggTailStart : 0,
+          incremental,
+        )
       } else {
         this._intensity.write(
           this._store.data,
@@ -516,7 +552,7 @@ export class HeatmapLayer extends Container {
           dirtyMax,
         )
         this._trackIncremental(dirtyMin, dirtyMax)
-        this._updateAutoMax()
+        this._updateAutoMaxThrottled()
       }
 
       this._store.clearDirty()
@@ -542,14 +578,16 @@ export class HeatmapLayer extends Container {
     // Trailing auto-max estimate: during a zoom stream the throttle in
     // _setZoom defers re-estimation; once the zoom has settled for a beat,
     // run it before a pending full splat can end this frame early. In the
-    // float format this only updates the filter's max uniform; in rgba8unorm
+    // float format this only updates the colorize pass's max uniform; in
+    // rgba8unorm
     // it keeps the replacement splat on the same frame.
+    const now = performance.now()
+
     if (
       this._autoMaxPending &&
-      performance.now() - this._lastZoomChangeAt > 150
+      now >= this._autoMaxDueAt &&
+      now - this._lastZoomChangeAt > 150
     ) {
-      this._autoMaxPending = false
-      this._lastAutoMaxEstimate = performance.now()
       this._updateAutoMax()
     }
 
@@ -599,7 +637,7 @@ export class HeatmapLayer extends Container {
         for (
           let start = 0;
           start < splat.count;
-          start += INSTANCE_CHUNK_SIZE
+          start += this._intensity.chunkSize
         ) {
           this._intensity.stageRange(splat.data, start, splat.count - start)
           staged++
@@ -613,7 +651,7 @@ export class HeatmapLayer extends Container {
       this._incrementalMin = -1
       this._incrementalMax = -1
 
-      for (let start = min; start <= max; start += INSTANCE_CHUNK_SIZE) {
+      for (let start = min; start <= max; start += this._intensity.chunkSize) {
         this._intensity.stageRange(this._store.data, start, max - start + 1)
         staged++
       }
@@ -658,8 +696,7 @@ export class HeatmapLayer extends Container {
       // Ping-pong: the freshly written target becomes the displayed front.
       this._rtBack = this._rt
       this._rt = target
-      this._sprite.texture = target
-      this._filter.setIntensity(target)
+      this._colorize.setIntensity(target)
       this._decayFrame++
       this._compactDecayHistory()
     }
@@ -733,6 +770,7 @@ export class HeatmapLayer extends Container {
 
     this._intensity.write(data, count, 0, count - 1)
     this._updateAutoMax(data, count)
+    this._syncColorizeVisibility()
     this._lastDecayCompactionFrame = this._decayFrame
   }
 
@@ -751,13 +789,12 @@ export class HeatmapLayer extends Container {
     )
     this._lastDecayCompactionFrame = this._decayFrame
     this._aggTailStart = this._store.count
+    this._syncColorizeVisibility()
   }
 
   private _decayPruneThreshold(): number {
     const encodedThreshold =
-      this._format === "rgba8unorm"
-        ? UNORM8_HALF_STEP
-        : FLOAT16_MIN_SUBNORMAL
+      this._format === "rgba8unorm" ? UNORM8_HALF_STEP : FLOAT16_MIN_SUBNORMAL
 
     return encodedThreshold / Math.max(this._intensity.weightScale, 1e-12)
   }
@@ -816,10 +853,7 @@ export class HeatmapLayer extends Container {
         if (count <= 0) return null
 
         return {
-          data: this._store.data.subarray(
-            jobStart * 3,
-            (jobStart + count) * 3,
-          ),
+          data: this._store.data.subarray(jobStart * 3, (jobStart + count) * 3),
           count,
           cellSize: aggregationCellSize,
           width: this._options.width,
@@ -868,18 +902,72 @@ export class HeatmapLayer extends Container {
     )
 
     const end = this._store.count
+    const resultData = this._takeSyncResult(outCount)
 
+    resultData.set(this._aggOut.subarray(0, outCount * 3))
     this._aggTailStart = Math.max(this._aggTailStart, end)
     this._pendingResults.push({
       // Copy out of the shared scratch buffer: a second sync submit in the
-      // same frame (e.g. a full re-aggregation behind an append) would
-      // otherwise overwrite this result before it is drained.
-      data: this._aggOut.slice(0, outCount * 3),
+      // same frame (e.g. a full re-aggregation behind an append) needs an
+      // independent result until both are drained.
+      data: resultData,
       count: outCount,
       append,
       end,
-      release: null,
+      release: () => this._releaseSyncResult(resultData),
     })
+  }
+
+  private _takeSyncResult(count: number): Float32Array {
+    const required = count * 3
+    let bestIndex = -1
+    let bestLength = Number.POSITIVE_INFINITY
+
+    for (let index = 0; index < this._syncResultPool.length; index++) {
+      const length = this._syncResultPool[index]!.length
+
+      if (length >= required && length < bestLength) {
+        bestIndex = index
+        bestLength = length
+      }
+    }
+
+    if (bestIndex >= 0) {
+      const result = this._syncResultPool.splice(bestIndex, 1)[0]!
+
+      if (result.length <= Math.max(required * 4, SYNC_RESULT_MIN_POINTS * 3)) {
+        return result
+      }
+    }
+
+    let capacity = SYNC_RESULT_MIN_POINTS
+
+    while (capacity < count) capacity *= 2
+
+    return new Float32Array(capacity * 3)
+  }
+
+  private _releaseSyncResult(result: Float32Array): void {
+    if (this._syncResultPool.length < SYNC_RESULT_POOL_LIMIT) {
+      this._syncResultPool.push(result)
+
+      return
+    }
+
+    let largestIndex = 0
+
+    for (let index = 1; index < this._syncResultPool.length; index++) {
+      if (
+        this._syncResultPool[index]!.length >
+        this._syncResultPool[largestIndex]!.length
+      ) {
+        largestIndex = index
+      }
+    }
+
+    if (result.length < this._syncResultPool[largestIndex]!.length) {
+      this._syncResultPool[largestIndex] = result
+    }
   }
 
   private _applyPendingResult(): void {
@@ -945,18 +1033,19 @@ export class HeatmapLayer extends Container {
     }
   }
 
-  private _updateAutoMaxThrottled(): void {
+  private _updateAutoMaxThrottled(interval: number = 250): void {
     if (this._options.maxIntensity !== "auto") return
 
     const now = performance.now()
+    const dueAt = this._lastAutoMaxEstimate + interval
 
-    if (now - this._lastAutoMaxEstimate < 250) {
+    if (now < dueAt) {
       this._autoMaxPending = true
+      this._autoMaxDueAt =
+        this._autoMaxDueAt === 0 ? dueAt : Math.min(this._autoMaxDueAt, dueAt)
       return
     }
 
-    this._lastAutoMaxEstimate = now
-    this._autoMaxPending = false
     this._updateAutoMax()
   }
 
@@ -977,6 +1066,8 @@ export class HeatmapLayer extends Container {
     if (this._options.maxIntensity !== "auto") return
 
     this._lastAutoMaxEstimate = performance.now()
+    this._autoMaxPending = false
+    this._autoMaxDueAt = 0
     this._applyMaxIntensity(
       estimateMaxIntensity(
         data,
@@ -995,10 +1086,10 @@ export class HeatmapLayer extends Container {
       // Unorm targets clamp at 1, so weights are pre-scaled and the filter
       // normalizes against 1 instead.
       this._intensity.weightScale = 1 / this._maxIntensity
-      this._filter.max = 1
+      this._colorize.max = 1
       this._fullSplatNeeded = true
     } else {
-      this._filter.max = this._maxIntensity
+      this._colorize.max = this._maxIntensity
     }
   }
 
@@ -1012,17 +1103,16 @@ export class HeatmapLayer extends Container {
       this._options.minOpacity,
       this._lutData,
     )
-    ;(this._filter.resources.uLut as TextureSource).update()
+    ;(this._colorize.resources.uLut as TextureSource).update()
   }
 
   private _initTargets(renderer: Renderer): void {
     this._format = detectAccumulationFormat(renderer)
     this._rt = this._createTarget()
     this._rtDirty = true
-    this._sprite.texture = this._rt
-    this._filter.setIntensity(this._rt)
-    this._sprite.width = this._options.width
-    this._sprite.height = this._options.height
+    this._colorize.setIntensity(this._rt)
+    this._colorize.resize(this._options.width, this._options.height)
+    this._syncColorizeVisibility()
     this._intensity.root.scale.set(this._resolutionScale)
     this._intensity.stagingRoot.scale.set(this._resolutionScale)
 
@@ -1046,10 +1136,9 @@ export class HeatmapLayer extends Container {
     this._rt = this._createTarget()
     this._rtBack = null
     this._rtDirty = true
-    this._sprite.texture = this._rt
-    this._filter.setIntensity(this._rt)
-    this._sprite.width = this._options.width
-    this._sprite.height = this._options.height
+    this._colorize.setIntensity(this._rt)
+    this._colorize.resize(this._options.width, this._options.height)
+    this._syncColorizeVisibility()
     this._intensity.root.scale.set(this._resolutionScale)
     this._intensity.stagingRoot.scale.set(this._resolutionScale)
 

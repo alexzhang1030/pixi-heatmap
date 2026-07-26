@@ -25,7 +25,7 @@ const out = await page.evaluate(() => {
     format: heatmap._format,
     weightScale: heatmap._intensity.weightScale,
     radius: heatmap._intensity.radius,
-    filterMax: heatmap._filter.max,
+    colorizeMax: heatmap._colorize.max,
     maxIntensity: heatmap._maxIntensity,
     resolutionScale: heatmap._resolutionScale,
     rtSourceFormat: heatmap._rt?.source?.format,

@@ -34,7 +34,7 @@ const state = await page.evaluate(() => {
     aggregation: heatmap._options.aggregation,
     storeCount: heatmap._store.count,
     storeDirty: heatmap._store.dirty,
-    filterMax: heatmap._filter.max,
+    colorizeMax: heatmap._colorize.max,
     shaderRadius: heatmap._intensity.radius,
     weightScale: heatmap._intensity.weightScale,
     fullSplatNeeded: heatmap._fullSplatNeeded,

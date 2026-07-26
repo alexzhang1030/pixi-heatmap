@@ -61,7 +61,7 @@ await new Promise((r) => setTimeout(r, 3000));
 // Dump the raw accumulation texture (what actually persisted in _rt)
 const info = await page.evaluate(async () => {
   const { app, heatmap } = window.__hm;
-  const dataUrl = await app.renderer.extract.base64(heatmap._sprite.texture);
+  const dataUrl = await app.renderer.extract.base64(heatmap._rt);
   const img = document.createElement('img');
   img.src = dataUrl;
   img.style.cssText =

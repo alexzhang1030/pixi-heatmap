@@ -10,13 +10,50 @@ import {
 
 import { SPLAT_GL_FRAGMENT, SPLAT_GL_VERTEX, SPLAT_WGSL } from "./shaders"
 
-/** iOS ≤16 silently drops instanced draws above ~507 instances. */
-export const INSTANCE_CHUNK_SIZE = 512
+/** Desktop/WebGPU draw ceiling: the bounded Earth grid fits in one draw. */
+export const INSTANCE_CHUNK_SIZE = 262_144
+/** iOS WebKit has shipped devices that drop draws above ~507 instances. */
+export const IOS_INSTANCE_CHUNK_SIZE = 512
+const MIN_INSTANCE_CAPACITY = 512
+
+interface NavigatorLike {
+  userAgent?: string
+  platform?: string
+  maxTouchPoints?: number
+}
+
+export function preferredInstanceChunkSize(
+  browser: NavigatorLike | undefined = typeof navigator === "undefined"
+    ? undefined
+    : navigator,
+): number {
+  if (!browser) return INSTANCE_CHUNK_SIZE
+
+  const userAgent = browser.userAgent ?? ""
+  const isiOSDevice = /iPad|iPhone|iPod/.test(userAgent)
+  const isDesktopModeIPad =
+    browser.platform === "MacIntel" && (browser.maxTouchPoints ?? 0) > 1
+
+  return isiOSDevice || isDesktopModeIPad
+    ? IOS_INSTANCE_CHUNK_SIZE
+    : INSTANCE_CHUNK_SIZE
+}
 
 const FLOATS_PER_INSTANCE = 3
 const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4
 
 const CORNER_DATA = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])
+
+function instanceCapacity(required: number, limit: number): number {
+  const minimum = Math.min(MIN_INSTANCE_CAPACITY, limit)
+  let capacity = minimum
+
+  while (capacity < required && capacity < limit) {
+    capacity = Math.min(capacity * 2, limit)
+  }
+
+  return capacity
+}
 
 interface InstanceChunk {
   mesh: Mesh<Geometry, Shader>
@@ -26,14 +63,15 @@ interface InstanceChunk {
 
 /**
  * Instanced splat pass: one unit quad per point, additive-blended into the
- * accumulation target. Instances are drawn in chunks of 512 with a shared
- * shader; the quad corners stay a divisor-0 attribute.
+ * accumulation target. Desktop chunks grow geometrically up to 262,144
+ * instances, while iOS chunks stay at 512; the quad corners remain a
+ * divisor-0 attribute.
  *
  * Each chunk owns a separate vertex buffer. A single shared buffer with
  * per-chunk attribute offsets is not portable: pixi's WebGPU encoder binds
  * whole buffers without a bind offset, and WebGPU caps vertex attribute
- * offsets at `maxVertexBufferArrayStride` (2048) — chunk offsets of
- * 512·12·n bytes fail pipeline creation there.
+ * offsets at `maxVertexBufferArrayStride` (2048) — large per-chunk byte
+ * offsets fail pipeline creation there.
  */
 export class IntensityPass {
   readonly root: Container
@@ -45,11 +83,13 @@ export class IntensityPass {
   private readonly _shader: Shader
   private readonly _cornerBuffer: Buffer
   private readonly _uniforms: UniformGroup
+  private readonly _chunkSize: number
   private readonly _chunks: InstanceChunk[] = []
   private readonly _stagingSlots: InstanceChunk[] = []
   private _stagingCursor = 0
 
-  constructor() {
+  constructor(chunkSize: number = preferredInstanceChunkSize()) {
+    this._chunkSize = Math.max(1, Math.floor(chunkSize))
     this._cornerBuffer = new Buffer({
       data: CORNER_DATA,
       usage: BufferUsage.VERTEX,
@@ -91,6 +131,10 @@ export class IntensityPass {
     this._uniforms.uniforms.uWeightScale = value
   }
 
+  get chunkSize(): number {
+    return this._chunkSize
+  }
+
   /**
    * Copies (x, y, weight) triples into the chunk buffers overlapped by the
    * dirty range and uploads the affected ranges. Chunk visibility follows
@@ -106,17 +150,17 @@ export class IntensityPass {
 
     if (dirtyMin < 0 || dirtyMax < dirtyMin) return
 
-    const firstChunk = Math.floor(dirtyMin / INSTANCE_CHUNK_SIZE)
+    const firstChunk = Math.floor(dirtyMin / this._chunkSize)
     const lastChunk = Math.min(
-      Math.floor(dirtyMax / INSTANCE_CHUNK_SIZE),
+      Math.floor(dirtyMax / this._chunkSize),
       this._chunks.length - 1,
     )
 
     for (let index = firstChunk; index <= lastChunk; index++) {
       const chunk = this._chunks[index]!
-      const chunkStart = index * INSTANCE_CHUNK_SIZE
+      const chunkStart = index * this._chunkSize
       const localMin = Math.max(dirtyMin - chunkStart, 0)
-      const localMax = Math.min(dirtyMax - chunkStart, INSTANCE_CHUNK_SIZE - 1)
+      const localMax = Math.min(dirtyMax - chunkStart, this._chunkSize - 1)
 
       chunk.data.set(
         source.subarray(
@@ -138,25 +182,23 @@ export class IntensityPass {
   }
 
   /**
-   * Copies up to INSTANCE_CHUNK_SIZE instances from `source` into the next
+   * Copies up to `chunkSize` instances from `source` into the next
    * staging slot and returns the staging root (a container wrapping the
    * staging meshes, so their "add" blend mode survives the render).
    * Successive calls in one frame fill successive slots, so the caller can
    * render every staged chunk in a single renderer.render() — per-call
    * overhead dominates on WebGPU. Call commitStaging() after that render.
    */
-  stageRange(
-    source: Float32Array,
-    start: number,
-    count: number,
-  ): Container {
-    const staged = Math.min(count, INSTANCE_CHUNK_SIZE)
+  stageRange(source: Float32Array, start: number, count: number): Container {
+    const staged = Math.min(count, this._chunkSize)
     let slot = this._stagingSlots[this._stagingCursor]
 
     if (!slot) {
-      slot = this._createStagingSlot()
+      slot = this._createStagingSlot(staged)
       this._stagingSlots.push(slot)
       this.stagingRoot.addChild(slot.mesh)
+    } else {
+      this._fitChunk(slot, staged)
     }
     this._stagingCursor++
 
@@ -182,11 +224,8 @@ export class IntensityPass {
     }
     this._stagingCursor = 0
 
-    if (
-      this._stagingSlots.length >
-      Math.max(used * 2, used + 16)
-    ) {
-      this._trimStagingSlots(used + 4)
+    if (this._stagingSlots.length > Math.max(used * 2, used + 2)) {
+      this._trimStagingSlots(used + 1)
     } else if (used === 0) {
       this._trimStagingSlots(0)
     }
@@ -214,12 +253,23 @@ export class IntensityPass {
     this._shader.destroy()
   }
 
-  private _createStagingSlot(): InstanceChunk {
+  private _createStagingSlot(required: number): InstanceChunk {
+    const slot = this._createChunk(
+      instanceCapacity(required, this._chunkSize),
+      "heatmap-staging",
+    )
+
+    slot.mesh.renderable = false
+
+    return slot
+  }
+
+  private _createChunk(capacity: number, label: string): InstanceChunk {
     const buffer = new Buffer({
-      data: new Float32Array(INSTANCE_CHUNK_SIZE * FLOATS_PER_INSTANCE),
+      data: new Float32Array(capacity * FLOATS_PER_INSTANCE),
       usage: BufferUsage.VERTEX | BufferUsage.COPY_DST,
-      shrinkToFit: false,
-      label: "heatmap-staging",
+      shrinkToFit: true,
+      label,
     })
     const geometry = new Geometry({
       attributes: {
@@ -247,68 +297,56 @@ export class IntensityPass {
     const mesh = new Mesh({ geometry, shader: this._shader })
 
     mesh.blendMode = "add"
-    mesh.renderable = false
 
     return { mesh, buffer, data: buffer.data as Float32Array }
+  }
+
+  private _fitChunk(chunk: InstanceChunk, required: number): void {
+    const current = chunk.data.length / FLOATS_PER_INSTANCE
+    const desired = instanceCapacity(required, this._chunkSize)
+    const shouldGrow = desired > current
+    const shouldShrink = desired < current && required * 4 <= current
+
+    if (!shouldGrow && !shouldShrink) return
+
+    const data = new Float32Array(desired * FLOATS_PER_INSTANCE)
+
+    data.set(chunk.data.subarray(0, Math.min(chunk.data.length, data.length)))
+    chunk.data = data
+    chunk.buffer.data = data
   }
 
   private _syncChunks(count: number): void {
     const needed = Math.max(
       count > 0 ? 1 : 0,
-      Math.ceil(count / INSTANCE_CHUNK_SIZE),
+      Math.ceil(count / this._chunkSize),
     )
 
     if (needed === 0) {
       this._trimChunks(0)
-    } else if (
-      this._chunks.length >
-      Math.max(needed * 2, needed + 16)
-    ) {
-      this._trimChunks(needed + 4)
+    } else if (this._chunks.length > needed + 1) {
+      this._trimChunks(needed + 1)
     }
 
     while (this._chunks.length < needed) {
-      const buffer = new Buffer({
-        data: new Float32Array(INSTANCE_CHUNK_SIZE * FLOATS_PER_INSTANCE),
-        usage: BufferUsage.VERTEX | BufferUsage.COPY_DST,
-        shrinkToFit: false,
-        label: "heatmap-instances-chunk",
-      })
-      const geometry = new Geometry({
-        attributes: {
-          aPosition: { buffer: this._cornerBuffer, format: "float32x2" },
-          aInstancePosition: {
-            buffer,
-            format: "float32x2",
-            stride: BYTES_PER_INSTANCE,
-            instance: true,
-          },
-          aInstanceWeight: {
-            buffer,
-            format: "float32",
-            stride: BYTES_PER_INSTANCE,
-            offset: 8,
-            instance: true,
-          },
-        },
-        topology: "triangle-strip",
-        instanceCount: 0,
-      })
+      const index = this._chunks.length
+      const start = index * this._chunkSize
+      const required = Math.min(this._chunkSize, count - start)
+      const chunk = this._createChunk(
+        instanceCapacity(required, this._chunkSize),
+        "heatmap-instances-chunk",
+      )
 
-      geometry.autoGarbageCollect = false
-
-      const mesh = new Mesh({ geometry, shader: this._shader })
-
-      mesh.blendMode = "add"
-      this._chunks.push({ mesh, buffer, data: buffer.data as Float32Array })
-      this.root.addChild(mesh)
+      this._chunks.push(chunk)
+      this.root.addChild(chunk.mesh)
     }
 
     for (let i = 0; i < this._chunks.length; i++) {
-      const start = i * INSTANCE_CHUNK_SIZE
-      const chunkCount = Math.min(INSTANCE_CHUNK_SIZE, count - start)
+      const start = i * this._chunkSize
+      const chunkCount = Math.min(this._chunkSize, count - start)
       const chunk = this._chunks[i]!
 
+      if (chunkCount > 0) this._fitChunk(chunk, chunkCount)
       chunk.mesh.renderable = chunkCount > 0
       chunk.mesh.geometry.instanceCount = Math.max(0, chunkCount)
     }

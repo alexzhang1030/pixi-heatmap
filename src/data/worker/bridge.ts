@@ -80,9 +80,11 @@ export class WorkerAggregator {
   constructor(worker: Worker, onError: () => void = () => {}) {
     this._worker = worker
     this._onError = onError
-    this._worker.onmessage = (event: MessageEvent<AggregateResult>) =>
-      this._handleResult(event.data)
-    this._worker.onerror = () => this._fail()
+    this._worker.addEventListener(
+      "message",
+      (event: MessageEvent<AggregateResult>) => this._handleResult(event.data),
+    )
+    this._worker.addEventListener("error", () => this._fail())
   }
 
   submit(makeJob: AggregateJobFactory, onDone: AggregateCallback): void {

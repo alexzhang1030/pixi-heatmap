@@ -51,7 +51,7 @@ export interface HeatmapLayerOptions {
   decay?: number
   /**
    * 'sum' colors by accumulated weight; 'mean' divides by the accumulated
-   * point count stored in the alpha channel. Default 'sum'.
+   * point count stored in the green channel. Default 'sum'.
    */
   aggregationMode?: HeatmapAggregationMode
   /**
@@ -85,23 +85,54 @@ export const DEFAULT_GRADIENT: HeatmapGradient = {
   1: "red",
 }
 
+export function assertPositiveFinite(name: string, value: number): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive finite number`)
+  }
+}
+
+export function assertUnitInterval(name: string, value: number): void {
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new RangeError(`${name} must be between 0 and 1`)
+  }
+}
+
 export function resolveOptions(
   options: HeatmapLayerOptions,
 ): ResolvedHeatmapLayerOptions {
   const radius = options.radius ?? 25
+  const maxIntensity = options.maxIntensity ?? 10
+  const resolution = options.resolution ?? "adaptive"
+  const aggregationCellSize =
+    options.aggregationCellSize ?? Math.max(1, radius / 4)
+  const decay = options.decay ?? 0
+  const minOpacity = options.minOpacity ?? 0
+
+  assertPositiveFinite("width", options.width)
+  assertPositiveFinite("height", options.height)
+  assertPositiveFinite("radius", radius)
+  assertPositiveFinite("aggregationCellSize", aggregationCellSize)
+  if (typeof maxIntensity === "number") {
+    assertPositiveFinite("maxIntensity", maxIntensity)
+  }
+  if (typeof resolution === "number") {
+    assertPositiveFinite("resolution", resolution)
+  }
+  assertUnitInterval("decay", decay)
+  assertUnitInterval("minOpacity", minOpacity)
 
   return {
     width: options.width,
     height: options.height,
     radius,
     gradient: options.gradient ?? DEFAULT_GRADIENT,
-    maxIntensity: options.maxIntensity ?? 10,
-    resolution: options.resolution ?? "adaptive",
+    maxIntensity,
+    resolution,
     aggregation: options.aggregation ?? true,
-    aggregationCellSize: options.aggregationCellSize ?? Math.max(1, radius / 4),
+    aggregationCellSize,
     worker: options.worker ?? "auto",
-    decay: options.decay ?? 0,
+    decay,
     aggregationMode: options.aggregationMode ?? "sum",
-    minOpacity: options.minOpacity ?? 0,
+    minOpacity,
   }
 }

@@ -13,11 +13,11 @@ npm i pixi-heatmap pixi.js
 
 ## Why
 
-- **Two render passes, nothing else.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, A = count), then colorized through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
+- **Two render passes.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, G = count), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
 - **Fill-rate frugal.** Compact quadratic kernel (quads carry zero wasted area), adaptive-resolution accumulation (1.0× → 0.25× with bilinear upscale), driven by a frame-time EMA feedback loop with hysteresis.
 - **CPU-frugal.** Zero steady-state allocations, dirty-range `bufferSubData` uploads, optional Web Worker aggregation (transferable double-buffering; near-lossless grid binning cuts instance counts 10–100× on dense data).
 - **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float` ~99.9%, core in WebGPU) with an `rgba8unorm` fallback. No point sprites, no readbacks, no 32-bit float blending.
-- **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instancing is chunked at 512 instances/draw to dodge old-iOS driver bugs.
+- **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 262,144 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
 
 ## Quick start
 
@@ -74,26 +74,27 @@ app.ticker.add(() => {
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Grid-bin nearby points before splatting (visually lossless when bin ≪ radius). |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
-| `aggregationMode` | `'sum' \| 'mean'` | `'sum'` | Mean divides density by per-pixel count (free — count rides the alpha channel). |
+| `aggregationMode` | `'sum' \| 'mean'` | `'sum'` | Mean divides density by per-pixel count (free — count rides the green channel). |
 | `worker` | `boolean \| 'auto'` | `'auto'` | Offload aggregation to a Web Worker; falls back to inline. |
 | `decay` | `number` | `0` | Per-frame fade factor for streaming/trails (0 = off, no ping-pong RT allocated). |
 | `minOpacity` | `number` | `0` | Alpha floor for faint areas. |
 
 ### Methods
 
-`setPoints(points)` · `addPoint(point)` · `clear()` · `setZoom(zoom)` (zoom-stable density) · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
+`setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `clear()` · `setZoom(zoom)` (zoom-stable density) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
 
 Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1).
+`setRaw` accepts allocation-light interleaved `(x, y, weight)` triples.
 
 ## Performance
 
 Measured in the docs playground (M-series MacBook, 1080p-ish canvas, 500k points, aggregation + worker on): **120 fps (display-capped), ≤ 0.5 ms main-thread update per frame**, identical behavior on WebGL and WebGPU.
 
-Steady-state memory: one adaptive-resolution `rgba16float` RT (~16 MB at 0.5× 1080p, ~4 MB at 0.25×), 12 B/point instance buffer, 1 KB LUT. The decay ping-pong RT is allocated only when `decay > 0`.
+Steady-state memory: one adaptive-resolution `rgba16float` RT (~16 MB at 0.5× 1080p, ~4 MB at 0.25×), 12 B/point CPU store, 12 B/point GPU instance data, 4 B/point decay-age metadata, and a 1 KB LUT. Buffers grow geometrically and shrink after a fourfold dataset reduction. The decay ping-pong RT is allocated when `decay > 0`.
 
 ## Docs & playground
 
-The `docs/` workspace is a Nuxt 4.5 SPA (SPA mode + Nuxt 5 compatibility flags) with live demos and a benchmark playground (backend toggle, 1k–500k points, worker/aggregation/adaptive switches, FPS readout):
+The `docs/` workspace is a Nuxt 4.5 SSR site with live demos and a benchmark playground (backend toggle, 1k–150k points, worker/aggregation/adaptive switches, FPS readout):
 
 ```
 pnpm install

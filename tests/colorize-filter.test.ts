@@ -11,6 +11,21 @@ if (typeof globalThis.document === "undefined") {
   }
 }
 
+function makeFilter() {
+  const sprite = new Sprite(Texture.WHITE)
+
+  sprite.width = 400
+  sprite.height = 300
+
+  const filter = new ColorizeFilter({
+    lut: Texture.WHITE,
+    intensity: Texture.WHITE,
+    sprite,
+  })
+
+  return { filter, sprite }
+}
+
 /**
  * Regression: the intensity texture must be sampled through a sprite matrix
  * computed at draw time. Sampling with the raw filter-frame coordinate
@@ -19,21 +34,6 @@ if (typeof globalThis.document === "undefined") {
  * the screen (zoomed into a pixi-viewport, panned halfway off-canvas, ...).
  */
 describe("ColorizeFilter", () => {
-  function makeFilter() {
-    const sprite = new Sprite(Texture.WHITE)
-
-    sprite.width = 400
-    sprite.height = 300
-
-    const filter = new ColorizeFilter({
-      lut: Texture.WHITE,
-      intensity: Texture.WHITE,
-      sprite,
-    })
-
-    return { filter, sprite }
-  }
-
   it("owns a uFilterMatrix uniform for frame→intensity mapping", () => {
     const { filter } = makeFilter()
     const uniforms = filter.resources.colorizeUniforms.uniforms

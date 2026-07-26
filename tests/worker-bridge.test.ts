@@ -5,14 +5,34 @@ import { WorkerAggregator } from "../src/data/worker/bridge"
 import type { AggregateJob, AggregateResult } from "../src/data/worker/protocol"
 import type { AggregateJobInput } from "../src/data/worker/bridge"
 
+type FakeMessageListener = (event: MessageEvent<AggregateResult>) => void
+type FakeErrorListener = () => void
+type FakeWorkerListener = FakeMessageListener | FakeErrorListener
+
+interface DeliveredResult {
+  end: number
+  count: number
+}
+
 /** Manual-pump worker stand-in: captures posted jobs, answers on demand. */
 class FakeWorker {
-  onmessage: ((event: MessageEvent<AggregateResult>) => void) | null = null
-  onerror: (() => void) | null = null
+  private _messageListener: FakeMessageListener | null = null
+  private _errorListener: FakeErrorListener | null = null
   jobs: AggregateJob[] = []
 
   postMessage(job: AggregateJob): void {
     this.jobs.push(job)
+  }
+
+  addEventListener(
+    type: "message" | "error",
+    listener: FakeWorkerListener,
+  ): void {
+    if (type === "message") {
+      this._messageListener = listener as FakeMessageListener
+    } else {
+      this._errorListener = listener as FakeErrorListener
+    }
   }
 
   /** Answers the oldest unanswered job with identity aggregation. */
@@ -24,15 +44,21 @@ class FakeWorker {
     const out = new Float32Array(job.out)
 
     out.set(new Float32Array(job.points).subarray(0, job.count * 3))
-    this.onmessage?.({
-      data: { type: "result", id: job.id, points: job.points, out: out.buffer, count: job.count },
+    this._messageListener?.({
+      data: {
+        type: "result",
+        id: job.id,
+        points: job.points,
+        out: out.buffer,
+        count: job.count,
+      },
     } as MessageEvent<AggregateResult>)
   }
 
   terminate(): void {}
 
   fail(): void {
-    this.onerror?.()
+    this._errorListener?.()
   }
 }
 
@@ -52,11 +78,17 @@ describe("WorkerAggregator", () => {
   it("delivers a result to the callback of the job that produced it", () => {
     const worker = new FakeWorker()
     const agg = new WorkerAggregator(worker as unknown as Worker)
-    const delivered: Array<{ end: number; count: number }> = []
+    const delivered: DeliveredResult[] = []
 
     // Job A goes in flight; job B queues behind it (latest-wins slot).
-    agg.submit(() => makeJob(3), (out, count, end) => delivered.push({ end, count }))
-    agg.submit(() => makeJob(7), (out, count, end) => delivered.push({ end, count }))
+    agg.submit(
+      () => makeJob(3),
+      (out, count, end) => delivered.push({ end, count }),
+    )
+    agg.submit(
+      () => makeJob(7),
+      (out, count, end) => delivered.push({ end, count }),
+    )
 
     // A's result must land on A's callback (end 3), not B's (end 7) —
     // mispairing would advance the consumer's coverage cursor past points
@@ -78,11 +110,20 @@ describe("WorkerAggregator", () => {
     const agg = new WorkerAggregator(worker as unknown as Worker)
     const delivered: number[] = []
 
-    agg.submit(() => makeJob(1), (_o, _c, end) => delivered.push(end))
+    agg.submit(
+      () => makeJob(1),
+      (_o, _c, end) => delivered.push(end),
+    )
     // B is replaced by C before it ever runs — the consumer re-covers the
     // skipped range through its own cursor, so nothing is lost downstream.
-    agg.submit(() => makeJob(2), (_o, _c, end) => delivered.push(end))
-    agg.submit(() => makeJob(5), (_o, _c, end) => delivered.push(end))
+    agg.submit(
+      () => makeJob(2),
+      (_o, _c, end) => delivered.push(end),
+    )
+    agg.submit(
+      () => makeJob(5),
+      (_o, _c, end) => delivered.push(end),
+    )
 
     worker.answerNext() // job 1
     expect(delivered).toEqual([1])
@@ -102,10 +143,16 @@ describe("WorkerAggregator", () => {
     let coverage = 3
     const seen: number[] = []
 
-    agg.submit(() => makeJob(coverage), () => {})
+    agg.submit(
+      () => makeJob(coverage),
+      () => {},
+    )
     // The pending job is queued while coverage is 3, but by the time it
     // actually sends the cursor has moved on — it must see the new value.
-    agg.submit(() => makeJob(coverage), (_o, _c, end) => seen.push(end))
+    agg.submit(
+      () => makeJob(coverage),
+      (_o, _c, end) => seen.push(end),
+    )
     coverage = 9
 
     worker.answerNext()
@@ -119,14 +166,20 @@ describe("WorkerAggregator", () => {
     const worker = new FakeWorker()
     const agg = new WorkerAggregator(worker as unknown as Worker)
 
-    agg.submit(() => null, () => {})
+    agg.submit(
+      () => null,
+      () => {},
+    )
     expect(worker.jobs.length).toBe(0)
 
     // A null return must not leave the aggregator busy: the next real job
     // sends immediately.
     const seen: number[] = []
 
-    agg.submit(() => makeJob(4), (_o, _c, end) => seen.push(end))
+    agg.submit(
+      () => makeJob(4),
+      (_o, _c, end) => seen.push(end),
+    )
     expect(worker.jobs.length).toBe(1)
 
     worker.answerNext()
@@ -143,7 +196,10 @@ describe("WorkerAggregator", () => {
       () => failures++,
     )
 
-    agg.submit(() => makeJob(4), () => {})
+    agg.submit(
+      () => makeJob(4),
+      () => {},
+    )
     worker.fail()
 
     expect(failures).toBe(1)

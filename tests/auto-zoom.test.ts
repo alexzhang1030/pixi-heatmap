@@ -19,7 +19,11 @@ const stubRenderer = {
 
 // Pixi only writes worldTransform during a real render pass, so the tests
 // set it directly — _trackWorldZoom reads it, it never computes it.
-function setWorldTransform(layer: HeatmapLayer, scale: number, rotation = 0): void {
+function setWorldTransform(
+  layer: HeatmapLayer,
+  scale: number,
+  rotation = 0,
+): void {
   const t = layer.worldTransform
   const cs = Math.cos(rotation) * scale
   const sn = Math.sin(rotation) * scale
@@ -96,11 +100,13 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     setWorldTransform(layer, 1)
     layer.update(stubRenderer)
-    const maxAtZoom1 = (layer as never as { _maxIntensity: number })._maxIntensity
+    const maxAtZoom1 = (layer as never as { _maxIntensity: number })
+      ._maxIntensity
 
     setWorldTransform(layer, 8)
     layer.update(stubRenderer)
-    const maxAtZoom8 = (layer as never as { _maxIntensity: number })._maxIntensity
+    const maxAtZoom8 = (layer as never as { _maxIntensity: number })
+      ._maxIntensity
 
     expect(maxAtZoom1).toBeGreaterThan(1)
     expect(maxAtZoom8).toBeLessThan(maxAtZoom1)
@@ -127,14 +133,16 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     setWorldTransform(layer, 1)
     layer.update(stubRenderer)
-    const maxAtZoom1 = (layer as never as { _maxIntensity: number })._maxIntensity
+    const maxAtZoom1 = (layer as never as { _maxIntensity: number })
+      ._maxIntensity
 
     // This zoom change lands inside the 250 ms throttle window, so the full
     // estimate is deferred — but the max must still move instantly by
     // (r_new/r_old)² = (zoom_old/zoom_new)², or the field visibly steps.
     setWorldTransform(layer, 2)
     layer.update(stubRenderer)
-    const maxAtZoom2 = (layer as never as { _maxIntensity: number })._maxIntensity
+    const maxAtZoom2 = (layer as never as { _maxIntensity: number })
+      ._maxIntensity
 
     expect(maxAtZoom2).toBeCloseTo(maxAtZoom1 / 4, 8)
 
@@ -216,5 +224,33 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     expect(layer.maxIntensity).toBe(7)
 
     layer.destroy()
+  })
+
+  it("throttles repeated auto normalization for streaming replacements", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+
+    layer.setRaw(new Float32Array([10, 10, 1]))
+    layer.update(stubRenderer)
+    expect(layer.maxIntensity).toBe(1)
+
+    now.mockReturnValue(1_010)
+    layer.setRaw(new Float32Array([10, 10, 10]))
+    layer.update(stubRenderer)
+    expect(layer.maxIntensity).toBe(1)
+
+    now.mockReturnValue(1_251)
+    layer.update(stubRenderer)
+    expect(layer.maxIntensity).toBe(10)
+
+    layer.destroy()
+    now.mockRestore()
   })
 })

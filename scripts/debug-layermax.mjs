@@ -59,7 +59,7 @@ const out = await page.evaluate(async () => {
       } : null,
       rootChildren: layer._intensity.root.children.length,
       rootRenderable: layer._intensity.root.renderable,
-      filterMax: Math.round(layer._filter.max * 100) / 100,
+      colorizeMax: Math.round(layer._colorize.max * 100) / 100,
       aggCount: layer._aggOut ? layer._pendingResult?.count : null,
       measuredPeak: Math.round(((maxR / 255) * 1000 * layer._intensity.weightScale) * 100) / 100,
       weightScale: layer._intensity.weightScale,
