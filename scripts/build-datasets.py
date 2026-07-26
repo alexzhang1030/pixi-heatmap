@@ -144,6 +144,7 @@ def gowalla():
         "Gowalla check-ins (SF Bay Area)",
         "Stanford SNAP Gowalla dataset, June 2009 – Oct 2010",
         reservoir,
+        geo=True,
     )
 
 
@@ -155,6 +156,7 @@ def poi():
         "Restaurants & cafes (Manhattan)",
         "OpenStreetMap POI via Overpass API",
         points,
+        geo=True,
     )
 
 

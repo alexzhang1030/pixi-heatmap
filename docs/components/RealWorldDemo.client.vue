@@ -59,18 +59,22 @@ function loadDataset(id: DatasetId): Promise<LoadedDataset> {
   return pending
 }
 
+/** Letterbox rect of the projected data inside a w×h canvas. */
+function letterbox(aspect: [number, number], w: number, h: number) {
+  const [aw, ah] = aspect
+  const scale = Math.min(w / aw, h / ah)
+  return { x: (w - aw * scale) / 2, y: (h - ah * scale) / 2, w: aw * scale, h: ah * scale, scale }
+}
+
 /** Letterbox-project normalized points into canvas space. */
 function project(loaded: LoadedDataset, count: number, w: number, h: number): HeatmapPoint[] {
-  const [aw, ah] = loaded.meta.aspect
-  const scale = Math.min(w / aw, h / ah)
-  const ox = (w - aw * scale) / 2
-  const oy = (h - ah * scale) / 2
+  const { x: ox, y: oy, w: pw, h: ph } = letterbox(loaded.meta.aspect, w, h)
   const n = Math.min(count, loaded.data.length / 3)
   const points: HeatmapPoint[] = []
   for (let i = 0; i < n; i++) {
     points.push({
-      x: ox + loaded.data[i * 3]! * aw * scale,
-      y: oy + loaded.data[i * 3 + 1]! * ah * scale,
+      x: ox + loaded.data[i * 3]! * pw,
+      y: oy + loaded.data[i * 3 + 1]! * ph,
       value: loaded.data[i * 3 + 2]!,
     })
   }
@@ -78,6 +82,9 @@ function project(loaded: LoadedDataset, count: number, w: number, h: number): He
 }
 
 const currentMeta = ref<DatasetMeta | null>(null)
+/** where the data (and its map backdrop) sits inside the host */
+const box = ref({ x: 0, y: 0, w: 0, h: 0 })
+const colorMode = useColorMode()
 
 const countOptions = computed(() => {
   const total = currentMeta.value?.total ?? 0
@@ -94,6 +101,8 @@ async function applyDataset() {
     // a newer switch may have happened while fetching
     if (!heatmap || !el) return
     currentMeta.value = loaded.meta
+    const rect = letterbox(loaded.meta.aspect, el.clientWidth, el.clientHeight)
+    box.value = { x: rect.x, y: rect.y, w: rect.w, h: rect.h }
     if (!countOptions.value.includes(pointCount.value)) {
       pointCount.value = countOptions.value[countOptions.value.length - 1] ?? loaded.meta.total
     }
@@ -137,6 +146,9 @@ onMounted(async () => {
       resolution: Math.min(window.devicePixelRatio || 1, 2),
     })
     el.appendChild(app.canvas)
+    // the map backdrop <img> is absolutely positioned and would paint over a
+    // static canvas regardless of DOM order — position the canvas explicitly
+    app.canvas.style.position = 'relative'
 
     heatmap = new HeatmapLayer({
       width: el.clientWidth,
@@ -183,6 +195,17 @@ onBeforeUnmount(() => {
   <div class="overflow-hidden rounded-xl border border-neutral-200 dark:border-neutral-800">
     <!-- canvas -->
     <div ref="host" class="relative h-72 touch-none bg-neutral-50 dark:bg-neutral-900 sm:h-96">
+      <img
+        v-if="currentMeta && !error"
+        :src="`/data/${dataset}-bg-${colorMode.value === 'dark' ? 'dark' : 'light'}.webp`"
+        alt=""
+        class="pointer-events-none absolute select-none"
+        :style="{ left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` }"
+      >
+      <span
+        v-if="currentMeta && !error"
+        class="pointer-events-none absolute bottom-1 right-2 text-[10px] text-neutral-400 dark:text-neutral-500"
+      >© OpenStreetMap contributors © CARTO</span>
       <div
         v-if="loading && !error"
         class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
