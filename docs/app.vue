@@ -130,17 +130,16 @@ heatmap.setPoints(points) // 150k points, one call`
           v0.1.0
         </span>
         <nav class="ml-auto flex items-center gap-1 text-sm text-neutral-500 dark:text-neutral-400">
-          <a href="#usage" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Usage</a>
-          <a href="#playground" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Playground</a>
-          <a href="#viewport" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Viewport</a>
-          <a href="#examples" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Examples</a>
-          <a href="#stress" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">1B points</a>
-          <a href="#api" class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
+          <a href="#usage" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Usage</a>
+          <a href="#playground" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Playground</a>
+          <a href="#viewport" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Viewport</a>
+          <a href="#examples" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Examples</a>
+          <a href="#api" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
           <a
             href="https://github.com/hyfdev/pixi-heatmap"
             target="_blank"
             rel="noopener"
-            class="rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
           >GitHub</a>
           <ThemeToggle />
         </nav>
@@ -154,7 +153,7 @@ heatmap.setPoints(points) // 150k points, one call`
           pixi-heatmap
         </h1>
         <p class="mt-3 text-lg leading-relaxed text-neutral-500 dark:text-neutral-400">
-          Blended GPU heatmaps for PixiJS v8 — 500k points at 60fps, WebGL + WebGPU.
+          Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to billion-point streams.
         </p>
         <div class="mt-8">
           <ClientOnly>

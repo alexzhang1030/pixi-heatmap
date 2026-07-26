@@ -24,12 +24,13 @@ export default defineNuxtConfig({
       link: [
         { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' },
         { rel: 'icon', type: 'image/png', href: '/logo.png' },
+        { rel: 'shortcut icon', href: '/favicon.ico' },
       ],
       meta: [
-        { name: 'description', content: 'Blended GPU heatmap layer for PixiJS v8 — 500k points at 60fps, WebGL + WebGPU.' },
+        { name: 'description', content: 'Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to billion-point streams.' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         { property: 'og:title', content: 'pixi-heatmap — Blended GPU heatmaps for PixiJS v8' },
-        { property: 'og:description', content: 'Blended GPU heatmap layer for PixiJS v8 — 500k points at 60fps, WebGL + WebGPU.' },
+        { property: 'og:description', content: 'Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to billion-point streams.' },
         { property: 'og:image', content: '/logo.png' },
       ],
     },
