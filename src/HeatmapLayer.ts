@@ -1,4 +1,4 @@
-import { Container, RenderTexture, Texture } from "pixi.js"
+import { Container, Matrix, RenderTexture, Texture } from "pixi.js"
 
 import type { DestroyOptions, Renderer, TextureSource } from "pixi.js"
 
@@ -15,6 +15,7 @@ import { DecayPass } from "./decay"
 import { buildLutData, createGradientTexture, LUT_SIZE } from "./gradient"
 import { IntensityPass } from "./intensity/IntensityPass"
 import {
+  assertFinite,
   assertPositiveFinite,
   assertUnitInterval,
   resolveOptions,
@@ -137,6 +138,10 @@ export class HeatmapLayer extends Container {
   private _lastFrameTime = -1
   private _attachedRenderer: Renderer | null = null
   private readonly _prerenderListener: { prerender: () => void }
+  private readonly _viewTransform = new Matrix()
+  private readonly _viewAnchorParent = { x: 0, y: 0 }
+  private readonly _viewAnchorLocal = { x: 0, y: 0 }
+  private readonly _viewAnchorAfter = { x: 0, y: 0 }
 
   constructor(options: HeatmapLayerOptions) {
     super()
@@ -295,6 +300,119 @@ export class HeatmapLayer extends Container {
     for (const splat of this._pendingSplats) splat.release?.()
     this._pendingResults = []
     this._pendingSplats = []
+  }
+
+  /** Sets the layer position in its parent's coordinate space. */
+  moveTo(x: number, y: number): void {
+    assertFinite("x", x)
+    assertFinite("y", y)
+    this.position.set(x, y)
+  }
+
+  /** Moves the layer by a parent-space delta. */
+  moveBy(deltaX: number, deltaY: number): void {
+    assertFinite("deltaX", deltaX)
+    assertFinite("deltaY", deltaY)
+    this.position.set(this.position.x + deltaX, this.position.y + deltaY)
+  }
+
+  /**
+   * Sets a uniform local display scale while keeping the parent-space anchor
+   * fixed. The anchor defaults to the layer's transform origin.
+   */
+  zoomTo(
+    scale: number,
+    anchorX: number = this.position.x,
+    anchorY: number = this.position.y,
+  ): void {
+    assertPositiveFinite("scale", scale)
+    this._captureViewAnchor(anchorX, anchorY)
+    this.scale.set(scale)
+    this._restoreViewAnchor()
+  }
+
+  /**
+   * Multiplies the current display scale while keeping the parent-space
+   * anchor fixed. Pass canvas coordinates when the layer is on app.stage.
+   */
+  zoomBy(
+    factor: number,
+    anchorX: number = this.position.x,
+    anchorY: number = this.position.y,
+  ): void {
+    assertPositiveFinite("factor", factor)
+    this._captureViewAnchor(anchorX, anchorY)
+    this.scale.set(this.scale.x * factor, this.scale.y * factor)
+    this._restoreViewAnchor()
+  }
+
+  /**
+   * Sets rotation in radians while keeping the parent-space anchor fixed.
+   * The anchor defaults to the layer's transform origin.
+   */
+  rotateTo(
+    radians: number,
+    anchorX: number = this.position.x,
+    anchorY: number = this.position.y,
+  ): void {
+    assertFinite("radians", radians)
+    this._captureViewAnchor(anchorX, anchorY)
+    this.rotation = radians
+    this._restoreViewAnchor()
+  }
+
+  /** Adds rotation in radians while keeping the parent-space anchor fixed. */
+  rotateBy(
+    deltaRadians: number,
+    anchorX: number = this.position.x,
+    anchorY: number = this.position.y,
+  ): void {
+    assertFinite("deltaRadians", deltaRadians)
+    this._captureViewAnchor(anchorX, anchorY)
+    this.rotation += deltaRadians
+    this._restoreViewAnchor()
+  }
+
+  /** Sets the layer alpha applied by Pixi's scene-graph rendering. */
+  setOpacity(opacity: number): void {
+    assertUnitInterval("opacity", opacity)
+    this.alpha = opacity
+  }
+
+  private _captureViewAnchor(anchorX: number, anchorY: number): void {
+    assertFinite("anchorX", anchorX)
+    assertFinite("anchorY", anchorY)
+    this._viewAnchorParent.x = anchorX
+    this._viewAnchorParent.y = anchorY
+    this.updateLocalTransform()
+    this.localTransform.applyInverse(
+      this._viewAnchorParent,
+      this._viewAnchorLocal,
+    )
+  }
+
+  private _restoreViewAnchor(): void {
+    this.updateLocalTransform()
+    this.localTransform.apply(this._viewAnchorLocal, this._viewAnchorAfter)
+    this.position.set(
+      this.position.x + this._viewAnchorParent.x - this._viewAnchorAfter.x,
+      this.position.y + this._viewAnchorParent.y - this._viewAnchorAfter.y,
+    )
+    this.updateLocalTransform()
+    this._syncManualViewZoom()
+  }
+
+  private _syncManualViewZoom(): void {
+    if (!this._autoZoom) return
+
+    const transform = this.getGlobalTransform(this._viewTransform)
+    const scale = Math.sqrt(
+      transform.a * transform.a + transform.b * transform.b,
+    )
+
+    if (scale > 0 && Math.abs(scale - this._zoom) / this._zoom > 0.001) {
+      this._setZoom(scale)
+    }
   }
 
   /**

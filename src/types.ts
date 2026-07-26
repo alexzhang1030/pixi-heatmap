@@ -91,6 +91,12 @@ export function assertPositiveFinite(name: string, value: number): void {
   }
 }
 
+export function assertFinite(name: string, value: number): void {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`${name} must be a finite number`)
+  }
+}
+
 export function assertUnitInterval(name: string, value: number): void {
   if (!Number.isFinite(value) || value < 0 || value > 1) {
     throw new RangeError(`${name} must be between 0 and 1`)

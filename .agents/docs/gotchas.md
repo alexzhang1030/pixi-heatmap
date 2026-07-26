@@ -79,6 +79,10 @@ The half-float RT clamps representable values at ~65504; a point (or aggregated 
 
 `HeatmapLayer` tracks its world transform and keeps the configured radius in screen pixels through viewport zoom. A 7 px radius joins nearby city corridors into broad light masses at the full-world view. The Earth stress demo uses 4 px to preserve continuous corridors and distinct city hubs; 3 px begins to expose the 0.5° aggregation cells. Verify the visual balance at the full-world view and around 9× zoom.
 
+## Manual view anchors live in parent coordinates
+
+`zoomTo` / `zoomBy` and `rotateTo` / `rotateBy` preserve the local point beneath an anchor expressed in the layer parent's coordinates. A layer attached directly to `app.stage` therefore accepts canvas coordinates. Nested scenes convert pointer coordinates through the parent before calling the helper. `setZoom` controls kernel compensation; the view helpers control Pixi position, scale, and rotation.
+
 ## Toolchain traps
 
 - pnpm 11: `onlyBuiltDependencies` was replaced by `allowBuilds` (map form) in `pnpm-workspace.yaml`; the old key is silently ignored and every `pnpm run` dies in the pre-run deps check with `ERR_PNPM_IGNORED_BUILDS`.

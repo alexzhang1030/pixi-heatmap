@@ -42,6 +42,12 @@ By default the layer auto-tracks its `worldTransform` scale every `update()` (co
 
 With `maxIntensity: "auto"`, the normalization estimate **follows the zoom-driven radius change**: the moment the radius changes, the current max is rescaled by `(r_new/r_old)²` — the auto max comes from the hottest kernel-weighted neighborhood, and that peak scales ~ r² with the kernel radius (dense data — exactly the cells that produce the max). The throttled re-estimate (250 ms during streams) plus one trailing estimate once the zoom has settled 150 ms (`_autoMaxPending` flushed in `_render`) converge the r² approximation to the true value. Repeated typed-array replacements share the same throttle, keeping the estimator out of a streaming frame's hot path. In the float format both the rescale and the correction are uniform updates only; `rgba8unorm` uses the re-splat the zoom change already schedules.
 
+## Manual view transforms
+
+`HeatmapLayer` exposes allocation-free view helpers for Pixi-only scenes: `moveTo` / `moveBy`, `zoomTo` / `zoomBy`, and `rotateTo` / `rotateBy`. Zoom and rotation accept an anchor in parent coordinates and preserve the local point beneath that anchor, which makes pointer-centered controls independent of `pixi-viewport`. The helpers update Pixi's ordinary position, scale, and rotation fields, so scene-graph composition and renderer culling keep their standard behavior.
+
+Visual scale and kernel compensation have separate controls. `zoomTo` and `zoomBy` transform the layer and synchronize the screen-stable kernel immediately while auto tracking is active. `setZoom` pins kernel compensation for integrations that manage display transforms elsewhere. `setOpacity` validates a 0–1 value and writes the layer's normal Pixi alpha.
+
 ## Decay history survives rebuilds
 
 `PointStore` records each point's birth frame. A radius, zoom, resize, or adaptive-resolution rebuild multiplies retained source weights by `retention^age` before re-splatting, so the reconstructed field matches the current ping-pong texture. Every 60 decay frames, contributions below the active texture format's precision floor are removed and the surviving history is rebased to the current frame.
