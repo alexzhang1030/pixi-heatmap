@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="heat" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#d7191c"/>
+      <stop offset="30%" stop-color="#fdae61"/>
+      <stop offset="55%" stop-color="#abdda4" stop-opacity="0.9"/>
+      <stop offset="78%" stop-color="#2b83ba" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#2b83ba" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spark" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fdae61" stop-opacity="0.9"/>
+      <stop offset="55%" stop-color="#fdae61" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#fdae61" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0b0e14"/>
+  <circle cx="30" cy="34" r="24" fill="url(#heat)"/>
+  <circle cx="46" cy="18" r="10" fill="url(#spark)"/>
+</svg>

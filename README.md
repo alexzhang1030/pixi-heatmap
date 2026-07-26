@@ -1,6 +1,11 @@
 # pixi-heatmap
 
-Blended GPU heatmaps for **PixiJS v8** — smooth KDE-style density fields (not heat blocks), **500k points at 120 fps**, on **WebGL and WebGPU** with a single code path.
+<p>
+  <img src="docs/public/logo.svg" alt="pixi-heatmap logo" width="72" height="72" align="left" />
+  Blended GPU heatmaps for <strong>PixiJS v8</strong> — smooth KDE-style density fields (not heat blocks), <strong>500k points at 120 fps</strong>, on <strong>WebGL and WebGPU</strong> with a single code path.
+</p>
+
+<br clear="left" />
 
 ```
 npm i pixi-heatmap pixi.js
