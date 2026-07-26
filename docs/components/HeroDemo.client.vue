@@ -27,14 +27,17 @@ onMounted(async () => {
       width: el.clientWidth,
       height: el.clientHeight,
       radius: 42,
-      decay: 0.045,
-      maxIntensity: 'auto',
+      decay: 0.008,
+      // fixed max so color maps to absolute heat: a dwell spot climbs the
+      // ramp blue → red over a couple of seconds instead of snapping red
+      maxIntensity: 8,
+      minOpacity: 0.15,
       resolution: 'adaptive',
     })
     app.stage.addChild(heatmap as never)
 
-    // Moving the cursor leaves a fading trail; dwelling in one spot keeps
-    // feeding heat into it until accumulation balances decay — a hotspot.
+    // Moving the cursor leaves a faint fading trail; dwelling in one spot
+    // keeps feeding a little heat every frame, so it slowly turns red.
     let cursor: { x: number; y: number } | null = null
     let interacted = false
     const onPointerMove = (event: PointerEvent) => {
@@ -59,7 +62,7 @@ onMounted(async () => {
         // scripted stand-in until the first real pointer move: wander for a
         // while, then dwell so visitors see the hotspot build on its own
         const t = time / 1000
-        const dwell = t % 7 > 4.5
+        const dwell = t % 7 > 4
         if (!dwell) {
           scripted = {
             x: el.clientWidth * (0.5 + 0.38 * Math.sin(t * 1.3)),
@@ -70,9 +73,9 @@ onMounted(async () => {
       }
 
       if (p) {
-        heatmap.addPoint({ x: p.x, y: p.y, value: 1 })
+        heatmap.addPoint({ x: p.x, y: p.y, value: 0.05 })
         // a satellite point makes the blob feel soft
-        heatmap.addPoint({ x: p.x + (Math.random() - 0.5) * 24, y: p.y + (Math.random() - 0.5) * 24, value: 0.4 })
+        heatmap.addPoint({ x: p.x + (Math.random() - 0.5) * 24, y: p.y + (Math.random() - 0.5) * 24, value: 0.02 })
       }
       heatmap.update(app.renderer)
     })
@@ -112,7 +115,7 @@ onBeforeUnmount(() => {
         v-else
         class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
       >
-        move your mouse — linger and a hotspot forms
+        move your mouse — linger and watch it turn red
       </span>
     </div>
   </div>
