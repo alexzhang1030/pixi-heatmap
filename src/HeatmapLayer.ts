@@ -116,6 +116,8 @@ export class HeatmapLayer extends Container {
   private _rtDirty = true
   private _autoZoom = true
   private _lastAutoMaxEstimate = 0
+  private _autoMaxPending = false
+  private _lastZoomChangeAt = 0
   private _rendering = false
   private _lastFrameTime = -1
   private _attachedRenderer: Renderer | null = null
@@ -227,6 +229,8 @@ export class HeatmapLayer extends Container {
    * the scale of its own worldTransform every update(), so nesting it inside
    * a pixi-viewport (or any scaled/rotated parent) just works — panning and
    * rotating need nothing, and zooming keeps the on-screen density stable.
+   * With `maxIntensity: "auto"` the normalization follows the radius change
+   * too (throttled while the zoom is moving).
    * Calling setZoom() switches off that tracking and pins the zoom manually.
    */
   setZoom(zoom: number): void {
@@ -244,6 +248,12 @@ export class HeatmapLayer extends Container {
 
     this._zoom = zoom
     this._syncRadius()
+    this._lastZoomChangeAt = performance.now()
+    // The world-unit kernel radius just changed, so an "auto" max estimated
+    // for the old radius no longer matches the field — re-estimate. During
+    // a zoom stream this is throttled; a trailing run lands once the zoom
+    // settles (see _render).
+    this._updateAutoMaxThrottled()
     this._fullSplatNeeded = true
   }
 
@@ -445,6 +455,19 @@ export class HeatmapLayer extends Container {
       // here. Queued append splats (only reachable via the aggregation
       // branch above) land on a later frame.
       if (!this._fullSplatNeeded) return
+    }
+
+    // Trailing auto-max estimate: during a zoom stream the throttle in
+    // _setZoom defers re-estimation; once the zoom has settled for a beat,
+    // run it here. In the float format this only updates the filter's max
+    // uniform; in rgba8unorm it schedules one more re-splat.
+    if (
+      this._autoMaxPending &&
+      performance.now() - this._lastZoomChangeAt > 150
+    ) {
+      this._autoMaxPending = false
+      this._lastAutoMaxEstimate = performance.now()
+      this._updateAutoMax()
     }
 
     // Stage incremental work. Aggregation appends win over the raw dirty
@@ -698,9 +721,13 @@ export class HeatmapLayer extends Container {
 
     const now = performance.now()
 
-    if (now - this._lastAutoMaxEstimate < 250) return
+    if (now - this._lastAutoMaxEstimate < 250) {
+      this._autoMaxPending = true
+      return
+    }
 
     this._lastAutoMaxEstimate = now
+    this._autoMaxPending = false
     this._updateAutoMax()
   }
 

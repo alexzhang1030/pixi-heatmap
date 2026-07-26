@@ -74,4 +74,37 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     layer.destroy()
   })
+
+  it("re-estimates an 'auto' maxIntensity when the zoom changes the kernel radius", () => {
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+
+    // 6-unit grid: at radius 25 (zoom 1) each kernel covers ~50 points, at
+    // radius 25/8 (zoom 8) barely one — the auto estimate must drop.
+    const points = []
+
+    for (let x = 0; x < 20; x++) {
+      for (let y = 0; y < 20; y++) {
+        points.push({ x: 10 + x * 6, y: 10 + y * 6, value: 1 })
+      }
+    }
+    layer.setPoints(points)
+
+    setWorldTransform(layer, 1)
+    layer.update(stubRenderer)
+    const maxAtZoom1 = (layer as never as { _maxIntensity: number })._maxIntensity
+
+    setWorldTransform(layer, 8)
+    layer.update(stubRenderer)
+    const maxAtZoom8 = (layer as never as { _maxIntensity: number })._maxIntensity
+
+    expect(maxAtZoom1).toBeGreaterThan(1)
+    expect(maxAtZoom8).toBeLessThan(maxAtZoom1)
+
+    layer.destroy()
+  })
 })
