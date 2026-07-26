@@ -107,4 +107,37 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     layer.destroy()
   })
+
+  it("rescales an 'auto' maxIntensity by r² instantly on zoom change (no 250 ms step)", () => {
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+
+    const points = []
+
+    for (let x = 0; x < 20; x++) {
+      for (let y = 0; y < 20; y++) {
+        points.push({ x: 10 + x * 6, y: 10 + y * 6, value: 1 })
+      }
+    }
+    layer.setPoints(points)
+
+    setWorldTransform(layer, 1)
+    layer.update(stubRenderer)
+    const maxAtZoom1 = (layer as never as { _maxIntensity: number })._maxIntensity
+
+    // This zoom change lands inside the 250 ms throttle window, so the full
+    // estimate is deferred — but the max must still move instantly by
+    // (r_new/r_old)² = (zoom_old/zoom_new)², or the field visibly steps.
+    setWorldTransform(layer, 2)
+    layer.update(stubRenderer)
+    const maxAtZoom2 = (layer as never as { _maxIntensity: number })._maxIntensity
+
+    expect(maxAtZoom2).toBeCloseTo(maxAtZoom1 / 4, 8)
+
+    layer.destroy()
+  })
 })

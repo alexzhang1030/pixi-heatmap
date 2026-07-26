@@ -247,15 +247,41 @@ export class HeatmapLayer extends Container {
   private _setZoom(zoom: number): void {
     if (zoom === this._zoom) return
 
+    const previousRadius = this._intensity.radius
+
     this._zoom = zoom
     this._syncRadius()
     this._lastZoomChangeAt = performance.now()
+    this._rescaleAutoMaxForRadius(previousRadius)
     // The world-unit kernel radius just changed, so an "auto" max estimated
     // for the old radius no longer matches the field — re-estimate. During
     // a zoom stream this is throttled; a trailing run lands once the zoom
     // settles (see _render).
     this._updateAutoMaxThrottled()
     this._fullSplatNeeded = true
+  }
+
+  /**
+   * The auto max comes from the hottest kernel-weighted neighborhood, and
+   * that peak scales ~ r² when the kernel radius changes (dense data —
+   * exactly the cells that produce the max). Rescale the current max the
+   * moment the radius changes: a uniform update in the float format, and
+   * free in rgba8unorm (the zoom re-splat happens anyway). Without this the
+   * max only catches up in 250 ms throttle steps and the whole field pulses
+   * bright/dim during a zoom stream. The throttled and trailing full
+   * estimates converge the approximation.
+   */
+  private _rescaleAutoMaxForRadius(previousRadius: number): void {
+    if (this._options.maxIntensity !== "auto") return
+
+    const radius = this._intensity.radius
+
+    if (previousRadius <= 0 || radius === previousRadius) return
+
+    this._applyMaxIntensity(
+      (this._maxIntensity * radius * radius) /
+        (previousRadius * previousRadius),
+    )
   }
 
   /**
@@ -277,8 +303,11 @@ export class HeatmapLayer extends Container {
   setRadius(radius: number): void {
     if (radius === this._options.radius) return
 
+    const previousRadius = this._intensity.radius
+
     this._options.radius = radius
     this._syncRadius()
+    this._rescaleAutoMaxForRadius(previousRadius)
     this._fullSplatNeeded = true
   }
 
