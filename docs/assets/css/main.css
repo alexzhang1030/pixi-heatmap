@@ -47,3 +47,13 @@ body {
 .twoslash-popup-container {
   @apply z-50;
 }
+
+/* opacity-hidden popups still expand the pre's scroll area (abs-positioned
+   overflow) — keep them out of layout until hovered */
+.code-block .twoslash-popup-container {
+  display: none;
+}
+.code-block .twoslash-hover:hover .twoslash-popup-container,
+.code-block .twoslash-popup-container:hover {
+  display: inline-flex;
+}

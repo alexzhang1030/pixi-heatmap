@@ -16,6 +16,7 @@ const stats = reactive({ points: 0, frameMs: 0 })
 
 let heatmap: HeatmapLayerLike | undefined
 let el: HTMLElement | null = null
+let cleanup: (() => void) | undefined
 
 // deterministic RNG so every visitor sees the same datasets
 function rng(seed: number) {
@@ -152,15 +153,19 @@ onMounted(async () => {
       heatmap?.update(app.renderer)
     })
 
-    onBeforeUnmount(() => {
+    cleanup = () => {
       observer.disconnect()
       // NOTE: do not pass `true` here — that releases pixi's global resource
       // pools and crashes the other live pixi apps on the page.
       app.destroy({ removeView: true }, { children: true })
-    })
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   }
+})
+
+onBeforeUnmount(() => {
+  cleanup?.()
 })
 </script>
 
