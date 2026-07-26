@@ -260,7 +260,7 @@ heatmap.setPoints(points) // 150k points, one call`
         <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">One billion points</h2>
         <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
           Streaming stress test: raw points are sampled from NASA Black Marble night-lights density,
-          binned client-side into 0.5° cells, and re-fed to the layer as weighted points every frame —
+          binned client-side into 0.5° cells, and re-fed to the layer as weighted points continuously —
           the GPU sees O(cells), while ingestion runs at up to 1M points/frame until the counter
           hits one billion. Pick a rate and watch it climb.
         </p>

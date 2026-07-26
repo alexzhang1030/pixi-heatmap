@@ -361,6 +361,7 @@ async function rebuild() {
     ;(window as unknown as { __playground?: PlaygroundHandle }).__playground = playgroundHandle
 
     cleanup = () => {
+      app.ticker.stop()
       observer.disconnect()
       el.removeEventListener('pointerdown', onPointerDown)
       el.removeEventListener('pointermove', onPointerMove)

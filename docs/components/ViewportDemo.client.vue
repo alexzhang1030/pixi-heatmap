@@ -325,6 +325,7 @@ async function rebuild() {
     loading.value = false
 
     cleanup = () => {
+      app.ticker.stop()
       // NOTE: do not pass `true` here — that releases pixi's global resource
       // pools (shared batch pool etc.) and crashes any other live pixi app on
       // the page (the hero demo) with "Cannot read properties of null".

@@ -65,7 +65,7 @@ The half-float RT clamps representable values at ~65504; a point (or aggregated 
 
 ## `setPoints()` every frame starves worker aggregation
 
-`setPoints` bumps the store epoch and drops in-flight aggregation results; a worker result always lands at least one frame after submission, so with per-frame `setPoints` **every** result arrives stale and is discarded — the field never splats, `maxIntensity` stays at its initial value, and the layer renders nothing while `update()` reports success (Earth demo, first version). Patterns that re-feed every frame must either use `worker: false` (sync aggregation is cheap for ≤~100k points) or the append-only `addPoint` path, which never bumps the epoch.
+`setPoints` bumps the store epoch and drops in-flight aggregation results; a worker result always lands at least one frame after submission, so per-frame replacement makes every result stale and leaves the field empty. Synchronous per-frame snapshots use `worker: false`. Worker-backed replacement feeds leave a delivery window between snapshots; the Earth demo uses a 100 ms interval for its ~5k active cells. Append-only streams use `addPoint`, which keeps the epoch stable.
 
 ## Earth stress-demo clarity depends on a 4 px screen-stable kernel
 

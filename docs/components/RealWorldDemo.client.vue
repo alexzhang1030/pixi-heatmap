@@ -36,8 +36,7 @@ const stats = reactive({ points: 0, ms: 0, source: '' })
 let heatmap: HeatmapLayerLike | undefined
 let el: HTMLElement | null = null
 let cleanup: (() => void) | undefined
-let rebuilding = false
-let pendingRebuild = false
+let replaceHeatmap: (() => void) | undefined
 
 interface LoadedDataset {
   meta: DatasetMeta
@@ -133,22 +132,11 @@ watch(gradientName, (name) => {
   heatmap?.setGradient(GRADIENTS[name])
 })
 
-async function rebuild() {
-  if (rebuilding) {
-    pendingRebuild = true
-    return
-  }
-  rebuilding = true
-  loading.value = true
-  error.value = ''
-  cleanup?.()
-  cleanup = undefined
+watch(worker, () => replaceHeatmap?.())
+
+onMounted(async () => {
   el = host.value
-  if (!el) {
-    rebuilding = false
-    return
-  }
-  const workerEnabled = worker.value
+  if (!el) return
 
   try {
     const { pixi, HeatmapLayer } = await loadPixiHeatmap()
@@ -166,18 +154,30 @@ async function rebuild() {
     // static canvas regardless of DOM order — position the canvas explicitly
     app.canvas.style.position = 'relative'
 
-    heatmap = new HeatmapLayer({
-      width: el.clientWidth,
-      height: el.clientHeight,
-      radius: DATASETS.find((entry) => entry.id === dataset.value)?.radius ?? DATASETS[0]!.radius,
-      gradient: GRADIENTS[gradientName.value],
-      maxIntensity: 'auto',
-      resolution: 'adaptive',
-      worker: workerEnabled,
-    })
-    app.stage.addChild(heatmap as never)
-    ;(window as unknown as { __rw?: unknown }).__rw = { app, heatmap }
+    function mountHeatmap() {
+      const previous = heatmap
+      heatmap = new HeatmapLayer({
+        width: el!.clientWidth,
+        height: el!.clientHeight,
+        radius: DATASETS.find((entry) => entry.id === dataset.value)?.radius ?? DATASETS[0]!.radius,
+        gradient: GRADIENTS[gradientName.value],
+        maxIntensity: 'auto',
+        resolution: 'adaptive',
+        worker: worker.value,
+      })
+      app.stage.addChild(heatmap as never)
+      if (previous) {
+        app.stage.removeChild(previous as never)
+        previous.destroy()
+      }
+      ;(window as unknown as { __rw?: unknown }).__rw = { app, heatmap }
+    }
 
+    mountHeatmap()
+    replaceHeatmap = () => {
+      mountHeatmap()
+      void applyDataset()
+    }
     await applyDataset()
 
     const observer = new ResizeObserver(() => {
@@ -191,7 +191,9 @@ async function rebuild() {
     })
 
     cleanup = () => {
+      app.ticker.stop()
       observer.disconnect()
+      replaceHeatmap = undefined
       heatmap = undefined
       delete (window as unknown as { __rw?: unknown }).__rw
       // NOTE: do not pass `true` here — that releases pixi's global resource
@@ -201,18 +203,8 @@ async function rebuild() {
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
     loading.value = false
-  } finally {
-    rebuilding = false
-    if (pendingRebuild) {
-      pendingRebuild = false
-      void rebuild()
-    }
   }
-}
-
-watch(worker, () => void rebuild())
-
-onMounted(() => void rebuild())
+})
 
 onBeforeUnmount(() => {
   cleanup?.()

@@ -7,24 +7,13 @@ const interacted = ref(false)
 const worker = ref(true)
 
 let cleanup: (() => void) | undefined
-let rebuilding = false
-let pendingRebuild = false
+let replaceHeatmap: (() => void) | undefined
 
-async function rebuild() {
-  if (rebuilding) {
-    pendingRebuild = true
-    return
-  }
-  rebuilding = true
-  failed.value = false
-  cleanup?.()
-  cleanup = undefined
+watch(worker, () => replaceHeatmap?.())
+
+onMounted(async () => {
   const el = host.value
-  if (!el) {
-    rebuilding = false
-    return
-  }
-  const workerEnabled = worker.value
+  if (!el) return
 
   try {
     const { pixi, HeatmapLayer } = await loadPixiHeatmap()
@@ -39,20 +28,32 @@ async function rebuild() {
     })
     el.appendChild(app.canvas)
 
-    const heatmap: HeatmapLayerLike = new HeatmapLayer({
-      width: el.clientWidth,
-      height: el.clientHeight,
-      radius: 42,
-      decay: 0.008,
-      // fixed max so color maps to absolute heat: a dwell spot climbs the
-      // ramp blue → red over a couple of seconds instead of snapping red
-      maxIntensity: 5,
-      minOpacity: 0.15,
-      resolution: 'adaptive',
-      worker: workerEnabled,
-    })
-    app.stage.addChild(heatmap as never)
-    ;(window as unknown as { __hero?: unknown }).__hero = { app, heatmap }
+    let heatmap: HeatmapLayerLike
+
+    function mountHeatmap() {
+      const previous = heatmap
+      heatmap = new HeatmapLayer({
+        width: el.clientWidth,
+        height: el.clientHeight,
+        radius: 42,
+        decay: 0.008,
+        // fixed max so color maps to absolute heat: a dwell spot climbs the
+        // ramp blue → red over a couple of seconds instead of snapping red
+        maxIntensity: 5,
+        minOpacity: 0.15,
+        resolution: 'adaptive',
+        worker: worker.value,
+      })
+      app.stage.addChild(heatmap as never)
+      if (previous) {
+        app.stage.removeChild(previous as never)
+        previous.destroy()
+      }
+      ;(window as unknown as { __hero?: unknown }).__hero = { app, heatmap }
+    }
+
+    mountHeatmap()
+    replaceHeatmap = mountHeatmap
 
     // Moving the cursor leaves a faint fading trail; dwelling in one spot
     // keeps feeding a little heat every frame, so it slowly turns red.
@@ -103,7 +104,9 @@ async function rebuild() {
     })
 
     cleanup = () => {
+      app.ticker.stop()
       observer.disconnect()
+      replaceHeatmap = undefined
       el.removeEventListener('pointermove', onPointerMove)
       el.removeEventListener('pointerleave', onPointerLeave)
       delete (window as unknown as { __hero?: unknown }).__hero
@@ -113,18 +116,8 @@ async function rebuild() {
     }
   } catch {
     failed.value = true
-  } finally {
-    rebuilding = false
-    if (pendingRebuild) {
-      pendingRebuild = false
-      void rebuild()
-    }
   }
-}
-
-watch(worker, () => void rebuild())
-
-onMounted(() => void rebuild())
+})
 
 onBeforeUnmount(() => {
   cleanup?.()

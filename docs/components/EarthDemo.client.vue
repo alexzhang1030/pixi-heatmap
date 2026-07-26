@@ -4,9 +4,9 @@ import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
 /**
  * Streaming stress test: raw points are sampled from the NASA Black Marble
  * night-lights density, binned into 0.5° cells on the main thread, and the
- * weighted cells are re-fed to the layer every frame — the GPU pipeline runs
- * a full aggregation + splat of up to 259k weighted points per frame while
- * the raw counter climbs to one billion.
+ * weighted cells are re-fed to the layer continuously — the GPU pipeline
+ * runs a full aggregation + splat of up to 259k weighted points while the
+ * raw counter climbs to one billion.
  *
  * The whole map lives in a pixi-viewport (2048×1024 world units), so
  * ctrl/⌘+scroll zooms, middle-drag pans and touch pinch works — the layer
@@ -21,16 +21,19 @@ const CELL_H = 360
 const WORLD_W = 2048
 const WORLD_H = 1024
 const RATES = [100_000, 500_000, 1_000_000]
+const WORKER_SYNC_MS = 100
 
 const host = ref<HTMLElement | null>(null)
 const failed = ref(false)
 const running = ref(true)
 const done = ref(false)
 const rate = ref(500_000)
+const worker = ref(false)
 const stats = reactive({ ingested: 0, cells: 0, fps: 0, updateMs: 0, ingestMs: 0, zoom: 1 })
 
 let cleanup: (() => void) | undefined
 let resetFn: (() => void) | undefined
+let replaceHeatmap: (() => void) | undefined
 
 function formatCount(v: number): string {
   if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`
@@ -89,6 +92,8 @@ async function loadDensity(): Promise<Uint8Array> {
   ctx.drawImage(img, 0, 0)
   return ctx.getImageData(0, 0, DENSITY_W, DENSITY_H).data
 }
+
+watch(worker, () => replaceHeatmap?.())
 
 onMounted(async () => {
   const el = host.value
@@ -158,22 +163,22 @@ onMounted(async () => {
     bg.height = WORLD_H
     viewport.addChild(bg as never)
 
-    const heatmap: HeatmapLayerLike = new HeatmapLayer({
-      width: WORLD_W,
-      height: WORLD_H,
-      // The radius stays screen-stable through viewport zoom. Four pixels
-      // keeps city corridors continuous while preserving individual hubs.
-      radius: 4,
-      gradient: { 0: '#164e63', 0.4: '#d97706', 0.75: '#fbbf24', 1: '#fefce8' },
-      maxIntensity: 'auto',
-      minOpacity: 0.05,
-      resolution: 'adaptive',
-      // setPoints() every frame bumps the store epoch each frame — a worker
-      // aggregation result always lands one frame late and is dropped as
-      // stale, so the field would starve. Sync aggregation of ≤259k cell
-      // centroids per frame is already cheap.
-      worker: false,
-    })
+    let workerEnabled = worker.value
+    function createHeatmap(): HeatmapLayerLike {
+      return new HeatmapLayer({
+        width: WORLD_W,
+        height: WORLD_H,
+        // The radius stays screen-stable through viewport zoom. Four pixels
+        // keeps city corridors continuous while preserving individual hubs.
+        radius: 4,
+        gradient: { 0: '#164e63', 0.4: '#d97706', 0.75: '#fbbf24', 1: '#fefce8' },
+        maxIntensity: 'auto',
+        minOpacity: 0.05,
+        resolution: 'adaptive',
+        worker: workerEnabled,
+      })
+    }
+    let heatmap = createHeatmap()
     viewport.addChild(heatmap as never)
 
     const alias = buildAlias(density)
@@ -221,11 +226,30 @@ onMounted(async () => {
 
     let ingestMs = 0
     let updateMs = 0
+    let lastLayerSync = 0
+    let debugHook: { heatmap: HeatmapLayerLike } | undefined
+
+    replaceHeatmap = () => {
+      const previous = heatmap
+      workerEnabled = worker.value
+      heatmap = createHeatmap()
+      if (active.length > 0) heatmap.setPoints(active)
+      viewport.addChild(heatmap as never)
+      viewport.removeChild(previous as never)
+      previous.destroy()
+      lastLayerSync = performance.now()
+      if (debugHook) debugHook.heatmap = heatmap
+    }
+
     app.ticker.add((ticker) => {
       if (running.value && !done.value) {
         const n = Math.min(rate.value, TARGET - ingested)
         ingestMs = ingestMs * 0.9 + ingest(n) * 0.1
-        heatmap.setPoints(active)
+        const now = performance.now()
+        if (!workerEnabled || now - lastLayerSync >= WORKER_SYNC_MS || ingested >= TARGET) {
+          heatmap.setPoints(active)
+          lastLayerSync = now
+        }
         if (ingested >= TARGET) done.value = true
       }
       const t0 = performance.now()
@@ -249,6 +273,7 @@ onMounted(async () => {
       done.value = false
       running.value = true
       heatmap.clear()
+      lastLayerSync = 0
     }
     resetFn = reset
 
@@ -258,7 +283,7 @@ onMounted(async () => {
     observer.observe(el)
 
     // debug/e2e hook
-    ;(window as unknown as { __earth?: unknown }).__earth = {
+    const hook = {
       app,
       heatmap,
       viewport,
@@ -267,9 +292,13 @@ onMounted(async () => {
         return ingested
       },
     }
+    debugHook = hook
+    ;(window as unknown as { __earth?: unknown }).__earth = hook
 
     cleanup = () => {
+      app.ticker.stop()
       observer.disconnect()
+      replaceHeatmap = undefined
       resetFn = undefined
       delete (window as unknown as { __earth?: unknown }).__earth
       app.destroy({ removeView: true }, { children: true })
@@ -360,6 +389,11 @@ onBeforeUnmount(() => {
           Reset
         </button>
       </div>
+
+      <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-neutral-400">
+        <input v-model="worker" type="checkbox" class="size-3.5 accent-neutral-100">
+        Worker
+      </label>
     </div>
   </div>
 </template>
