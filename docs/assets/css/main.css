@@ -57,3 +57,13 @@ body {
 .code-block .twoslash-popup-container:hover {
   display: inline-flex;
 }
+
+/* flipped upward when there is no room below (set from CodeBlock.vue) */
+.code-block .twoslash-popup-container.twoslash-popup-above {
+  transform: translateY(calc(-100% - 0.35em));
+}
+.code-block .twoslash-popup-container.twoslash-popup-above .twoslash-popup-arrow {
+  top: auto;
+  bottom: -4px;
+  transform: rotate(135deg);
+}
