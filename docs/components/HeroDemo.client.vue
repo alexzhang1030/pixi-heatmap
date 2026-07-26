@@ -3,6 +3,7 @@ import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
 
 const host = ref<HTMLElement | null>(null)
 const failed = ref(false)
+const interacted = ref(false)
 
 let cleanup: (() => void) | undefined
 
@@ -30,7 +31,7 @@ onMounted(async () => {
       decay: 0.008,
       // fixed max so color maps to absolute heat: a dwell spot climbs the
       // ramp blue → red over a couple of seconds instead of snapping red
-      maxIntensity: 8,
+      maxIntensity: 5,
       minOpacity: 0.15,
       resolution: 'adaptive',
     })
@@ -39,13 +40,17 @@ onMounted(async () => {
     // Moving the cursor leaves a faint fading trail; dwelling in one spot
     // keeps feeding a little heat every frame, so it slowly turns red.
     let cursor: { x: number; y: number } | null = null
-    let interacted = false
     const onPointerMove = (event: PointerEvent) => {
       const rect = el.getBoundingClientRect()
-      interacted = true
+      interacted.value = true
       cursor = { x: event.clientX - rect.left, y: event.clientY - rect.top }
     }
+    // leaving the area stops the feed — don't keep heating the last position
+    const onPointerLeave = () => {
+      cursor = null
+    }
     el.addEventListener('pointermove', onPointerMove)
+    el.addEventListener('pointerleave', onPointerLeave)
 
     const observer = new ResizeObserver(() => {
       heatmap.resize(el.clientWidth, el.clientHeight)
@@ -58,7 +63,7 @@ onMounted(async () => {
       time += ticker.deltaMS
 
       let p = cursor
-      if (!interacted) {
+      if (!interacted.value) {
         // scripted stand-in until the first real pointer move: wander for a
         // while, then dwell so visitors see the hotspot build on its own
         const t = time / 1000
@@ -73,9 +78,9 @@ onMounted(async () => {
       }
 
       if (p) {
-        heatmap.addPoint({ x: p.x, y: p.y, value: 0.05 })
+        heatmap.addPoint({ x: p.x, y: p.y, value: 0.08 })
         // a satellite point makes the blob feel soft
-        heatmap.addPoint({ x: p.x + (Math.random() - 0.5) * 24, y: p.y + (Math.random() - 0.5) * 24, value: 0.02 })
+        heatmap.addPoint({ x: p.x + (Math.random() - 0.5) * 24, y: p.y + (Math.random() - 0.5) * 24, value: 0.03 })
       }
       heatmap.update(app.renderer)
     })
@@ -83,6 +88,7 @@ onMounted(async () => {
     cleanup = () => {
       observer.disconnect()
       el.removeEventListener('pointermove', onPointerMove)
+      el.removeEventListener('pointerleave', onPointerLeave)
       // NOTE: `true` would release pixi's global resource pools and crash the
       // playground demo's app — keep the release scoped to this renderer.
       app.destroy({ removeView: true }, { children: true })
@@ -113,7 +119,8 @@ onBeforeUnmount(() => {
       </div>
       <span
         v-else
-        class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
+        class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400 transition-opacity duration-700 dark:text-neutral-500"
+        :class="{ 'opacity-0': interacted }"
       >
         move your mouse — linger and watch it turn red
       </span>

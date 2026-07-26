@@ -14,6 +14,9 @@ export default defineNuxtConfig({
   },
   colorMode: {
     classSuffix: '',
+    // follow the OS until the visitor picks a side with the toggle
+    preference: 'system',
+    fallback: 'light',
   },
   app: {
     head: {
