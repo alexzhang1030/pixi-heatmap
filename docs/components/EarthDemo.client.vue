@@ -7,6 +7,10 @@ import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
  * weighted cells are re-fed to the layer every frame — the GPU pipeline runs
  * a full aggregation + splat of up to 259k weighted points per frame while
  * the raw counter climbs to one billion.
+ *
+ * The whole map lives in a pixi-viewport (2048×1024 world units), so
+ * ctrl/⌘+scroll zooms, middle-drag pans and touch pinch works — the layer
+ * follows through its worldTransform with zero wiring.
  */
 
 const TARGET = 1_000_000_000
@@ -14,6 +18,8 @@ const DENSITY_W = 1024
 const DENSITY_H = 512
 const CELL_W = 720 // 0.5° grid
 const CELL_H = 360
+const WORLD_W = 2048
+const WORLD_H = 1024
 const RATES = [100_000, 500_000, 1_000_000]
 
 const host = ref<HTMLElement | null>(null)
@@ -21,8 +27,7 @@ const failed = ref(false)
 const running = ref(true)
 const done = ref(false)
 const rate = ref(500_000)
-const mapRect = ref({ x: 0, y: 0, w: 0, h: 0 })
-const stats = reactive({ ingested: 0, cells: 0, fps: 0, updateMs: 0, ingestMs: 0 })
+const stats = reactive({ ingested: 0, cells: 0, fps: 0, updateMs: 0, ingestMs: 0, zoom: 1 })
 
 let cleanup: (() => void) | undefined
 let resetFn: (() => void) | undefined
@@ -90,22 +95,72 @@ onMounted(async () => {
   if (!el) return
 
   try {
-    const [{ pixi, HeatmapLayer }, density] = await Promise.all([loadPixiHeatmap(), loadDensity()])
+    const [{ Viewport }, { pixi, HeatmapLayer }, density] = await Promise.all([
+      import('pixi-viewport'),
+      loadPixiHeatmap(),
+      loadDensity(),
+    ])
 
     const app = new pixi.Application()
     await app.init({
       resizeTo: el,
-      backgroundAlpha: 0,
+      background: '#060b14',
       antialias: true,
       autoDensity: true,
       resolution: Math.min(window.devicePixelRatio || 1, 2),
     })
     el.appendChild(app.canvas)
-    app.canvas.style.position = 'relative'
+
+    const viewport = new Viewport({
+      screenWidth: el.clientWidth,
+      screenHeight: el.clientHeight,
+      worldWidth: WORLD_W,
+      worldHeight: WORLD_H,
+      // non-passive wheel so ctrl-zoom can preventDefault() — see the
+      // viewport demo for the full rationale
+      passiveWheel: false,
+      events: app.renderer.events,
+    })
+    app.stage.addChild(viewport as never)
+
+    const fitScale = Math.min(el.clientWidth / WORLD_W, el.clientHeight / WORLD_H)
+    viewport.setZoom(fitScale)
+    viewport.moveCenter(WORLD_W / 2, WORLD_H / 2)
+
+    viewport
+      .drag({ mouseButtons: 'middle' }) // touch pan is unaffected (filter is mouse-only)
+      .pinch()
+      .decelerate()
+      .clampZoom({ minScale: fitScale * 0.9, maxScale: fitScale * 40 })
+      .wheel({
+        keyToPress: ['ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight'],
+        trackpadPinch: true,
+      })
+
+    // let ctrlKey wheel events (trackpad pinch) through the keyToPress gate —
+    // same patch as the viewport demo
+    const wheelPlugin = viewport.plugins.get('wheel') as any
+    const originalWheel = wheelPlugin.wheel.bind(wheelPlugin)
+    wheelPlugin.wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || wheelPlugin.keyIsPressed) return originalWheel(event)
+      wheelPlugin.checkKeyPress = () => true
+      try {
+        return originalWheel(event)
+      } finally {
+        wheelPlugin.checkKeyPress = () => wheelPlugin.keyIsPressed
+      }
+    }
+
+    // night-lights backdrop as a pixi sprite so it zooms with the heat
+    const bgTexture = await pixi.Assets.load('/data/earth-bg.webp')
+    const bg = new pixi.Sprite(bgTexture)
+    bg.width = WORLD_W
+    bg.height = WORLD_H
+    viewport.addChild(bg as never)
 
     const heatmap: HeatmapLayerLike = new HeatmapLayer({
-      width: el.clientWidth,
-      height: el.clientHeight,
+      width: WORLD_W,
+      height: WORLD_H,
       radius: 7,
       gradient: { 0: '#164e63', 0.4: '#d97706', 0.75: '#fbbf24', 1: '#fefce8' },
       maxIntensity: 'auto',
@@ -117,46 +172,22 @@ onMounted(async () => {
       // centroids per frame is already cheap.
       worker: false,
     })
-    app.stage.addChild(heatmap as never)
+    viewport.addChild(heatmap as never)
 
     const alias = buildAlias(density)
     const rand = mulberry32(0x9e3779b9)
     const cellPoint = new Int32Array(CELL_W * CELL_H).fill(-1)
 
     interface CellPoint extends HeatmapPoint {
-      u: number
-      v: number
       weight: number
     }
     let active: CellPoint[] = []
-
-    function rect() {
-      const w = el.clientWidth
-      const h = el.clientHeight
-      const scale = Math.min(w / 2, h)
-      return { x: (w - 2 * scale) / 2, y: (h - scale) / 2, w: 2 * scale, h: scale }
-    }
-
-    function relayout() {
-      const r = rect()
-      mapRect.value = r
-      for (const p of active) {
-        p.x = r.x + p.u * r.w
-        p.y = r.y + p.v * r.h
-      }
-      heatmap.resize(el.clientWidth, el.clientHeight)
-    }
-    relayout()
-
-    const observer = new ResizeObserver(relayout)
-    observer.observe(el)
 
     let ingested = 0
     let frames = 0
 
     function ingest(n: number) {
       const t0 = performance.now()
-      const r = mapRect.value
       const { pix, prob, alias: al, n: columns } = alias
       for (let k = 0; k < n; k++) {
         const col = (rand() * columns) | 0
@@ -167,10 +198,13 @@ onMounted(async () => {
         const cy = (py * CELL_H) >> 9
         const cell = cy * CELL_W + cx
         if (cellPoint[cell] === -1) {
-          const u = (cx + 0.5) / CELL_W
-          const v = (cy + 0.5) / CELL_H
           cellPoint[cell] = active.length
-          active.push({ u, v, x: r.x + u * r.w, y: r.y + v * r.h, value: 0, weight: 0 })
+          active.push({
+            x: ((cx + 0.5) / CELL_W) * WORLD_W,
+            y: ((cy + 0.5) / CELL_H) * WORLD_H,
+            value: 0,
+            weight: 0,
+          })
         }
         active[cellPoint[cell]!]!.weight += 1
       }
@@ -202,6 +236,7 @@ onMounted(async () => {
         stats.fps = Math.round(1000 / ticker.deltaMS)
         stats.updateMs = Math.round(updateMs * 100) / 100
         stats.ingestMs = Math.round(ingestMs * 10) / 10
+        stats.zoom = Math.round((viewport.scale.x / fitScale) * 10) / 10
       }
     })
 
@@ -215,10 +250,16 @@ onMounted(async () => {
     }
     resetFn = reset
 
+    const observer = new ResizeObserver(() => {
+      viewport.resize(el.clientWidth, el.clientHeight, WORLD_W, WORLD_H)
+    })
+    observer.observe(el)
+
     // debug/e2e hook
     ;(window as unknown as { __earth?: unknown }).__earth = {
       app,
       heatmap,
+      viewport,
       reset,
       get ingested() {
         return ingested
@@ -245,12 +286,6 @@ onBeforeUnmount(() => {
   <div class="overflow-hidden rounded-xl border border-neutral-800 bg-[#060b14]">
     <!-- canvas -->
     <div ref="host" class="relative h-64 touch-none sm:h-[380px]">
-      <img
-        src="/data/earth-bg.webp"
-        alt=""
-        class="pointer-events-none absolute select-none"
-        :style="{ left: `${mapRect.x}px`, top: `${mapRect.y}px`, width: `${mapRect.w}px`, height: `${mapRect.h}px` }"
-      >
       <div
         v-if="failed"
         class="absolute inset-0 flex items-center justify-center"
@@ -259,7 +294,12 @@ onBeforeUnmount(() => {
           Run <code class="font-mono">pnpm build</code> at the repo root to enable the live demo.
         </span>
       </div>
-      <span class="pointer-events-none absolute bottom-1 right-2 text-[10px] text-neutral-500">NASA Black Marble (Suomi NPP VIIRS)</span>
+      <div
+        class="pointer-events-none absolute left-3 top-3 z-10 rounded-md bg-neutral-950/80 px-2 py-1 font-mono text-[11px] text-neutral-400 backdrop-blur"
+      >
+        ⌘/Ctrl + scroll to zoom · middle-drag to pan
+      </div>
+      <span class="pointer-events-none absolute bottom-1 right-2 z-10 text-[10px] text-neutral-500">NASA Black Marble (Suomi NPP VIIRS)</span>
     </div>
 
     <!-- progress -->
@@ -275,8 +315,9 @@ onBeforeUnmount(() => {
       <span><strong class="font-medium text-neutral-100">{{ stats.fps }}</strong> fps</span>
       <span><strong class="font-medium text-neutral-100">{{ stats.updateMs }}</strong> ms update</span>
       <span><strong class="font-medium text-neutral-100">{{ (stats.cells / 1000).toFixed(1) }}k</strong> cells</span>
-      <span class="ml-auto hidden font-sans sm:inline" v-if="done">target reached — the field stays live</span>
-      <span class="ml-auto hidden font-sans sm:inline" v-else>ingest {{ formatCount(rate) }}/frame · {{ stats.ingestMs }} ms</span>
+      <span>zoom <strong class="font-medium text-neutral-100">{{ stats.zoom }}×</strong></span>
+      <span v-if="done" class="ml-auto hidden font-sans sm:inline">target reached — the field stays live</span>
+      <span v-else class="ml-auto hidden font-sans sm:inline">ingest {{ formatCount(rate) }}/frame · {{ stats.ingestMs }} ms</span>
     </div>
 
     <!-- controls -->
