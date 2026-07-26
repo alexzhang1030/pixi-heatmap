@@ -2,7 +2,29 @@
   "name": "pixi-heatmap",
   "version": "0.1.0",
   "description": "Blended GPU heatmap layer for PixiJS v8 (WebGL + WebGPU)",
+  "keywords": [
+    "pixi.js",
+    "heatmap",
+    "webgl",
+    "webgpu",
+    "gpu",
+    "visualization"
+  ],
+  "homepage": "https://github.com/alexzhang1030/pixi-heatmap#readme",
+  "bugs": {
+    "url": "https://github.com/alexzhang1030/pixi-heatmap/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alexzhang1030/pixi-heatmap.git"
+  },
+  "author": "alexzhang1030",
+  "license": "MIT",
+  "packageManager": "pnpm@11.17.0",
   "type": "module",
+  "main": "./dist/index.mjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
@@ -14,7 +36,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "sideEffects": false,
   "scripts": {
@@ -23,6 +46,7 @@
     "lint": "oxlint",
     "format": "oxfmt --write .",
     "test": "vitest run",
+    "prepublishOnly": "pnpm test && pnpm lint && pnpm typecheck && pnpm build",
     "docs:dev": "pnpm --filter pixi-heatmap-docs dev",
     "docs:build": "pnpm --filter pixi-heatmap-docs build"
   },
@@ -38,5 +62,7 @@
     "typescript": "^7.0.0",
     "vitest": "^3.0.0"
   },
-  "license": "MIT"
+  "publishConfig": {
+    "access": "public"
+  }
 }

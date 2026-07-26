@@ -10,3 +10,4 @@ Why these tools over the defaults they displaced.
 - **Nuxt 4.5 for docs** — SSR with `future: { compatibilityVersion: 5 }`; Pixi demos live inside `ClientOnly` and load Pixi plus the library dynamically on the client. Server-rendered usage/API content remains indexable, and Shiki/Twoslash stays in the server bundle. Lock 4.5+: 4.4.x had an SPA dev-server IPC regression (nuxt#34957).
 - **pixi.js ^8 as peerDependency** — consumers bring their own Pixi; only v8 is supported, by design.
 - **Publishing identity** — the canonical GitHub repository is `alexzhang1030/pixi-heatmap`; docs, package metadata, release links, and badges use that owner.
+- **Release contract** — npm ships the ESM library plus its worker subpath, declarations, changelog, README, and MIT license. `prepublishOnly` runs tests, lint, typecheck, and build; GitHub CI adds the docs production build and package manifest check.
