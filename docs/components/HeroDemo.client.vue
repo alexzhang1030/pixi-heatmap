@@ -4,12 +4,27 @@ import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
 const host = ref<HTMLElement | null>(null)
 const failed = ref(false)
 const interacted = ref(false)
+const worker = ref(true)
 
 let cleanup: (() => void) | undefined
+let rebuilding = false
+let pendingRebuild = false
 
-onMounted(async () => {
+async function rebuild() {
+  if (rebuilding) {
+    pendingRebuild = true
+    return
+  }
+  rebuilding = true
+  failed.value = false
+  cleanup?.()
+  cleanup = undefined
   const el = host.value
-  if (!el) return
+  if (!el) {
+    rebuilding = false
+    return
+  }
+  const workerEnabled = worker.value
 
   try {
     const { pixi, HeatmapLayer } = await loadPixiHeatmap()
@@ -34,8 +49,10 @@ onMounted(async () => {
       maxIntensity: 5,
       minOpacity: 0.15,
       resolution: 'adaptive',
+      worker: workerEnabled,
     })
     app.stage.addChild(heatmap as never)
+    ;(window as unknown as { __hero?: unknown }).__hero = { app, heatmap }
 
     // Moving the cursor leaves a faint fading trail; dwelling in one spot
     // keeps feeding a little heat every frame, so it slowly turns red.
@@ -89,14 +106,25 @@ onMounted(async () => {
       observer.disconnect()
       el.removeEventListener('pointermove', onPointerMove)
       el.removeEventListener('pointerleave', onPointerLeave)
+      delete (window as unknown as { __hero?: unknown }).__hero
       // NOTE: `true` would release pixi's global resource pools and crash the
       // playground demo's app — keep the release scoped to this renderer.
       app.destroy({ removeView: true }, { children: true })
     }
   } catch {
     failed.value = true
+  } finally {
+    rebuilding = false
+    if (pendingRebuild) {
+      pendingRebuild = false
+      void rebuild()
+    }
   }
-})
+}
+
+watch(worker, () => void rebuild())
+
+onMounted(() => void rebuild())
 
 onBeforeUnmount(() => {
   cleanup?.()
@@ -124,6 +152,13 @@ onBeforeUnmount(() => {
       >
         move your mouse — linger and watch it turn red
       </span>
+      <label
+        v-if="!failed"
+        class="absolute right-3 top-3 z-10 flex cursor-pointer items-center gap-2 rounded-md border border-neutral-200 bg-white/85 px-2 py-1 text-xs font-medium text-neutral-600 shadow-sm backdrop-blur dark:border-neutral-700 dark:bg-neutral-950/85 dark:text-neutral-300"
+      >
+        <input v-model="worker" type="checkbox" class="size-3.5 accent-neutral-900 dark:accent-neutral-100">
+        Worker
+      </label>
     </div>
   </div>
 </template>

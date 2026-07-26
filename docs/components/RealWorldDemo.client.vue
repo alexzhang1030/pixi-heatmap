@@ -30,11 +30,14 @@ const loading = ref(true)
 const dataset = ref<DatasetId>('nyc-taxi')
 const gradientName = ref<keyof typeof GRADIENTS>('Thermal')
 const pointCount = ref(50_000)
+const worker = ref(true)
 const stats = reactive({ points: 0, ms: 0, source: '' })
 
 let heatmap: HeatmapLayerLike | undefined
 let el: HTMLElement | null = null
 let cleanup: (() => void) | undefined
+let rebuilding = false
+let pendingRebuild = false
 
 interface LoadedDataset {
   meta: DatasetMeta
@@ -130,9 +133,22 @@ watch(gradientName, (name) => {
   heatmap?.setGradient(GRADIENTS[name])
 })
 
-onMounted(async () => {
+async function rebuild() {
+  if (rebuilding) {
+    pendingRebuild = true
+    return
+  }
+  rebuilding = true
+  loading.value = true
+  error.value = ''
+  cleanup?.()
+  cleanup = undefined
   el = host.value
-  if (!el) return
+  if (!el) {
+    rebuilding = false
+    return
+  }
+  const workerEnabled = worker.value
 
   try {
     const { pixi, HeatmapLayer } = await loadPixiHeatmap()
@@ -153,13 +169,13 @@ onMounted(async () => {
     heatmap = new HeatmapLayer({
       width: el.clientWidth,
       height: el.clientHeight,
-      radius: DATASETS[0]!.radius,
+      radius: DATASETS.find((entry) => entry.id === dataset.value)?.radius ?? DATASETS[0]!.radius,
       gradient: GRADIENTS[gradientName.value],
       maxIntensity: 'auto',
       resolution: 'adaptive',
+      worker: workerEnabled,
     })
     app.stage.addChild(heatmap as never)
-    // debug/e2e hook
     ;(window as unknown as { __rw?: unknown }).__rw = { app, heatmap }
 
     await applyDataset()
@@ -176,6 +192,8 @@ onMounted(async () => {
 
     cleanup = () => {
       observer.disconnect()
+      heatmap = undefined
+      delete (window as unknown as { __rw?: unknown }).__rw
       // NOTE: do not pass `true` here — that releases pixi's global resource
       // pools and crashes the other live pixi apps on the page.
       app.destroy({ removeView: true }, { children: true })
@@ -183,8 +201,18 @@ onMounted(async () => {
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
     loading.value = false
+  } finally {
+    rebuilding = false
+    if (pendingRebuild) {
+      pendingRebuild = false
+      void rebuild()
+    }
   }
-})
+}
+
+watch(worker, () => void rebuild())
+
+onMounted(() => void rebuild())
 
 onBeforeUnmount(() => {
   cleanup?.()
@@ -286,6 +314,11 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+
+      <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-neutral-500 dark:text-neutral-400">
+        <input v-model="worker" type="checkbox" class="size-3.5 accent-neutral-900 dark:accent-neutral-100">
+        Worker
+      </label>
     </div>
   </div>
 </template>

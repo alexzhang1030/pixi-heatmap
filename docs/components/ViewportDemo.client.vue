@@ -29,6 +29,7 @@ const error = ref('')
 const loading = ref(true)
 
 const backend = ref<Backend>('webgl')
+const worker = ref(true)
 const stats = reactive({ fps: 0, frameMs: 0, zoom: 1, rotation: 0 })
 
 const { width: hostWidth, height: hostHeight } = useElementSize(host)
@@ -259,6 +260,7 @@ async function rebuild() {
       height: worldHeight,
       radius: 14,
       maxIntensity: 'auto',
+      worker: worker.value,
     })
     heatmap.setPoints(points)
     ;(heatmap as never as { position: { set: (x: number, y: number) => void } }).position.set(
@@ -349,7 +351,7 @@ function rotateViewport(delta: number) {
   viewportHandle?.rotate(delta)
 }
 
-watch(backend, scheduleRebuild)
+watch([backend, worker], scheduleRebuild)
 
 watch([hostWidth, hostHeight], ([w, h]) => {
   if (w > 0 && h > 0) viewportHandle?.resize(w, h)
@@ -411,7 +413,7 @@ onBeforeUnmount(() => {
 
     <!-- controls -->
     <div
-      class="flex items-center gap-3 border-t border-neutral-200 bg-neutral-50 px-4 py-3 text-sm dark:border-neutral-800 dark:bg-neutral-900/60"
+      class="flex flex-wrap items-center gap-3 border-t border-neutral-200 bg-neutral-50 px-4 py-3 text-sm dark:border-neutral-800 dark:bg-neutral-900/60"
     >
       <span class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Backend</span>
       <div class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
@@ -428,6 +430,10 @@ onBeforeUnmount(() => {
           {{ b }}
         </button>
       </div>
+      <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-neutral-500 dark:text-neutral-400">
+        <input v-model="worker" type="checkbox" class="size-3.5 accent-neutral-900 dark:accent-neutral-100">
+        Worker
+      </label>
       <div class="ml-auto inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
         <button
           type="button"

@@ -516,7 +516,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap gap-x-5 gap-y-2 pt-1">
           <label class="flex cursor-pointer items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
             <input v-model="worker" type="checkbox" class="size-3.5 accent-neutral-900 dark:accent-neutral-100" />
-            worker
+            Worker
           </label>
           <label class="flex cursor-pointer items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
             <input v-model="aggregation" type="checkbox" class="size-3.5 accent-neutral-900 dark:accent-neutral-100" />
