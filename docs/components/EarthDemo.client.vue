@@ -366,15 +366,18 @@ onBeforeUnmount(() => {
 
     <!-- stats -->
     <div
-      class="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-neutral-800 px-4 py-2.5 font-mono text-xs text-neutral-400"
+      class="grid grid-cols-2 items-center gap-x-4 gap-y-1 border-t border-neutral-800 px-4 py-2.5 font-mono text-xs text-neutral-400 sm:flex sm:flex-nowrap"
     >
-      <span><strong class="font-medium text-neutral-100">{{ formatCount(stats.ingested) }}</strong> / 1.00B points</span>
+      <span class="whitespace-nowrap">
+        <strong class="font-medium text-neutral-100">{{ formatCount(stats.ingested) }}</strong> / 1.00B
+        <span class="sr-only">points</span>
+      </span>
       <span><strong class="font-medium text-neutral-100">{{ stats.fps }}</strong> fps</span>
-      <span><strong class="font-medium text-neutral-100">{{ stats.updateMs }}</strong> ms update</span>
-      <span><strong class="font-medium text-neutral-100">{{ (stats.cells / 1000).toFixed(1) }}k</strong> cells</span>
-      <span>zoom <strong class="font-medium text-neutral-100">{{ stats.zoom }}×</strong></span>
-      <span v-if="done" class="ml-auto hidden font-sans sm:inline">target reached — the field stays live</span>
-      <span v-else class="ml-auto hidden font-sans sm:inline">ingest {{ formatCount(rate) }}/frame · {{ stats.ingestMs }} ms</span>
+      <span class="whitespace-nowrap"><strong class="font-medium text-neutral-100">{{ stats.updateMs }}</strong> ms update</span>
+      <span class="whitespace-nowrap"><strong class="font-medium text-neutral-100">{{ (stats.cells / 1000).toFixed(1) }}k</strong> cells</span>
+      <span class="whitespace-nowrap">zoom <strong class="font-medium text-neutral-100">{{ stats.zoom }}×</strong></span>
+      <span v-if="done" class="ml-auto hidden whitespace-nowrap font-sans sm:block">target reached — field stays live</span>
+      <span v-else class="ml-auto hidden whitespace-nowrap font-sans sm:block">ingest {{ formatCount(rate) }}/frame · {{ stats.ingestMs }} ms</span>
     </div>
 
     <!-- controls -->
