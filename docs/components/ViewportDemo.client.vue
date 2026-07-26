@@ -260,7 +260,7 @@ async function rebuild() {
     )
     viewport.addChild(heatmap as never)
     // debug/e2e hook
-    ;(window as unknown as { __hm?: unknown }).__hm = { app, heatmap, viewport }
+    ;(window as unknown as { __hm?: unknown }).__hm = { app, heatmap, viewport, pixi, Viewport, HeatmapLayer }
 
     viewportHandle = {
       resize: (w, h) => viewport.resize(w, h, worldWidth, worldHeight),

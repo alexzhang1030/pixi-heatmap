@@ -14,7 +14,8 @@ data layer (optionally in a Worker)     GPU layer (main thread, Pixi v8)
                                       │  R = density, A = count             │
                                       │ DecayPass (optional multiply)       │
                                       │ ColorizeFilter (LUT 256×1,          │
-                                      │  alpha-fade threshold, uMax)        │
+                                      │  alpha-fade threshold, uMax, frame→ │
+                                      │  intensity map via sprite matrix)   │
                                       │ AdaptiveController (rAF EMA loop)   │
                                       └────────────────────────────────────┘
 ```

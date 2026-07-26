@@ -19,8 +19,11 @@ Pixi 8's `renderer.destroy(true)` calls `GlobalResourceRegistry.release()`, whic
 - `extract.pixels` on an `rgba16float` RT or a WebGPU canvas returns all zeros (compositor/readback paths), even when the render is correct. Verify output via `extract.base64` → decode through an `Image` + 2d canvas instead.
 - Screenshots of GPU canvases in headless Chrome can be blank with `preserveDrawingBuffer: false` — same reason. Never conclude "renders nothing" from a blank screenshot alone.
 
-## `decay` option is the fraction LOST per frame, not the retention factor
+## Filter frame is screen-clipped — never sample an external texture with raw `aPosition`
 
+A custom filter's quad covers the filter frame, and the filter system **clips that frame to the screen**. Sampling a directly-bound texture (like our accumulation RT) with `vIntensityUv = aPosition` stretches the whole texture over the *clipped* frame — the field shifts/squishes whenever the layer extends past the screen (zoomed into a pixi-viewport, panned halfway off-canvas). Symptom signature: content tracks scale but ignores pan, and the error grows away from the screen center. Fix is the displacement-filter pattern: override `apply()`, call `filterManager.calculateSpriteMatrix(uniforms.uFilterMatrix, sprite)` (computed at draw time with fresh transforms) and sample via `(uFilterMatrix * vec3(filterTextureCoord(), 1.0)).xy` (`src/ColorizeFilter.ts`). Diagnosis detour that cost hours: `renderer.extract.canvas(stage)` renders the stage's *bounds*, not the screen — pixel centroids from it are garbage for transform verification. Use a same-task `app.render()` + `gl.readPixels` instead (works despite `preserveDrawingBuffer: false`).
+
+## `decay` option is the fraction LOST per frame, not the retention factor
 `options.decay = 0.02` means "remove 2% per frame" — the decay shader must multiply by `1 - decay`. Passing `decay` straight through as the multiplier wipes the field to ~2% every frame and looks exactly like random flickering. The semantic lives in `src/types.ts`; `HeatmapLayer._runDecay` does the inversion.
 
 ## A Mesh passed as the root of `renderer.render()` loses its blend mode

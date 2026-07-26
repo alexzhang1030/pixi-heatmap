@@ -144,13 +144,14 @@ export class HeatmapLayer extends Container {
       ),
     )
 
+    this._sprite = new Sprite()
     this._filter = new ColorizeFilter({
       lut: this._lutTexture,
       intensity: Texture.WHITE,
+      sprite: this._sprite,
       max: this._maxIntensity,
       mode: this._options.aggregationMode === "mean" ? 1 : 0,
     })
-    this._sprite = new Sprite()
     this._sprite.filters = [this._filter]
     this.addChild(this._sprite)
 

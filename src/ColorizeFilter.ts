@@ -1,4 +1,13 @@
-import { Filter, GlProgram, GpuProgram, Texture, UniformGroup } from "pixi.js"
+import {
+  Filter,
+  GlProgram,
+  GpuProgram,
+  Matrix,
+  Texture,
+  UniformGroup,
+} from "pixi.js"
+
+import type { FilterSystem, RenderSurface, Sprite } from "pixi.js"
 
 const COLORIZE_GL_VERTEX = /* glsl */ `
 in vec2 aPosition;
@@ -8,6 +17,7 @@ out vec2 vIntensityUv;
 uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
 uniform vec4 uOutputTexture;
+uniform mat3 uFilterMatrix;
 
 vec4 filterVertexPosition( void )
 {
@@ -24,13 +34,22 @@ vec2 filterTextureCoord( void )
     return aPosition * (uOutputFrame.zw * uInputSize.zw);
 }
 
+vec2 getIntensityCoord( void )
+{
+    // Maps the (possibly screen-clipped) filter frame back into the
+    // accumulation texture — same pattern as the displacement filter's
+    // uFilterMatrix, computed per draw by calculateSpriteMatrix(). Sampling
+    // with raw aPosition instead would stretch the whole intensity texture
+    // over the clipped frame and shift the field whenever the layer extends
+    // past the screen (e.g. zoomed into a pixi-viewport).
+    return ( uFilterMatrix * vec3( filterTextureCoord(), 1.0 ) ).xy;
+}
+
 void main(void)
 {
     gl_Position = filterVertexPosition();
     vTextureCoord = filterTextureCoord();
-    // aPosition spans the filtered bounds 0..1, which is exactly the extent
-    // of the intensity texture the layer renders.
-    vIntensityUv = aPosition;
+    vIntensityUv = getIntensityCoord();
 }
 `
 
@@ -75,6 +94,7 @@ struct GlobalFilterUniforms {
 };
 
 struct ColorizeUniforms {
+  uFilterMatrix:mat3x3<f32>,
   uMax:f32,
   uMode:f32,
 };
@@ -110,6 +130,13 @@ fn filterTextureCoord( aPosition:vec2<f32> ) -> vec2<f32>
     return aPosition * (gfu.uOutputFrame.zw * gfu.uInputSize.zw);
 }
 
+fn getIntensityCoord( aPosition:vec2<f32> ) -> vec2<f32>
+{
+    // See the GL vertex shader: map the clipped filter frame back into the
+    // accumulation texture instead of stretching the texture over the frame.
+    return ( colorizeUniforms.uFilterMatrix * vec3( filterTextureCoord(aPosition), 1.0 ) ).xy;
+}
+
 @vertex
 fn mainVertex(
   @location(0) aPosition : vec2<f32>,
@@ -117,7 +144,7 @@ fn mainVertex(
   return VSOutput(
    filterVertexPosition(aPosition),
    filterTextureCoord(aPosition),
-   aPosition
+   getIntensityCoord(aPosition)
   );
 }
 
@@ -147,6 +174,12 @@ export interface ColorizeFilterOptions {
    * system's own input grab is 8-bit and would clamp the density range).
    */
   intensity: Texture
+  /**
+   * The sprite the filter is attached to. Needed to map the (possibly
+   * screen-clipped) filter frame back into the intensity texture, the same
+   * way the displacement filter maps its map texture.
+   */
+  sprite: Sprite
   max?: number
   /** 0 = sum mode, 1 = mean mode. */
   mode?: number
@@ -159,6 +192,8 @@ export interface ColorizeFilterOptions {
  * visibility threshold.
  */
 export class ColorizeFilter extends Filter {
+  private readonly _sprite: Sprite
+
   constructor(options: ColorizeFilterOptions) {
     const gpuProgram = GpuProgram.from({
       vertex: { source: COLORIZE_WGSL, entryPoint: "mainVertex" },
@@ -175,6 +210,7 @@ export class ColorizeFilter extends Filter {
       glProgram,
       resources: {
         colorizeUniforms: new UniformGroup({
+          uFilterMatrix: { value: new Matrix(), type: "mat3x3<f32>" },
           uMax: { value: options.max ?? 10, type: "f32" },
           uMode: { value: options.mode ?? 0, type: "f32" },
         }),
@@ -184,6 +220,25 @@ export class ColorizeFilter extends Filter {
         uIntensitySampler: options.intensity.source.style,
       },
     })
+
+    this._sprite = options.sprite
+  }
+
+  /**
+   * Computes the frame→intensity-texture matrix at draw time (transforms are
+   * fresh here, unlike in the layer's per-frame update), then runs the pass.
+   */
+  apply(
+    filterManager: FilterSystem,
+    input: Texture,
+    output: RenderSurface,
+    clearMode: boolean,
+  ): void {
+    filterManager.calculateSpriteMatrix(
+      this.resources.colorizeUniforms.uniforms.uFilterMatrix as Matrix,
+      this._sprite,
+    )
+    filterManager.applyFilter(this, input, output, clearMode)
   }
 
   get max(): number {
