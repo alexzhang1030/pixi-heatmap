@@ -1,114 +1,125 @@
 <script setup lang="ts">
 import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
 
-type Dataset = 'earthquakes' | 'taxi' | 'clicks'
+type DatasetId = 'nyc-taxi' | 'gowalla-sf' | 'nyc-poi'
 
-const DATASETS: { id: Dataset; label: string; blurb: string }[] = [
-  { id: 'earthquakes', label: 'Earthquakes', blurb: 'seismic events along fault lines, weighted by magnitude' },
-  { id: 'taxi', label: 'Taxi pickups', blurb: 'GPS pickup density across a city grid' },
-  { id: 'clicks', label: 'Page clicks', blurb: 'click analytics over a product page layout' },
+interface DatasetMeta {
+  label: string
+  source: string
+  total: number
+  /** [width, height] of the projected data, normalized so the larger is 1. */
+  aspect: [number, number]
+}
+
+const DATASETS: { id: DatasetId; blurb: string; radius: number }[] = [
+  { id: 'nyc-taxi', blurb: 'June 2025 pickups — NYC TLC trip records', radius: 13 },
+  { id: 'gowalla-sf', blurb: 'SF Bay Area check-ins — Stanford SNAP Gowalla', radius: 15 },
+  { id: 'nyc-poi', blurb: 'Manhattan restaurants & cafes — OpenStreetMap', radius: 14 },
 ]
+
+const GRADIENTS: Record<string, Record<number, string>> = {
+  Thermal: { 0: '#2b83ba', 0.4: '#abdda4', 0.7: '#fdae61', 1: '#d7191c' },
+  Inferno: { 0: '#000004', 0.35: '#57106e', 0.65: '#f98e09', 1: '#fcffa4' },
+  Viridis: { 0: '#440154', 0.4: '#31688e', 0.7: '#35b779', 1: '#fde725' },
+  Mono: { 0: '#0a0a0a', 1: '#f5f5f5' },
+}
 
 const host = ref<HTMLElement | null>(null)
 const error = ref('')
-const dataset = ref<Dataset>('earthquakes')
-const stats = reactive({ points: 0, frameMs: 0 })
+const loading = ref(true)
+const dataset = ref<DatasetId>('nyc-taxi')
+const gradientName = ref<keyof typeof GRADIENTS>('Thermal')
+const pointCount = ref(50_000)
+const stats = reactive({ points: 0, ms: 0, source: '' })
 
 let heatmap: HeatmapLayerLike | undefined
 let el: HTMLElement | null = null
 let cleanup: (() => void) | undefined
 
-// deterministic RNG so every visitor sees the same datasets
-function rng(seed: number) {
-  let a = seed >>> 0
-  return () => {
-    a |= 0
-    a = (a + 0x6d2b79f5) | 0
-    let t = Math.imul(a ^ (a >>> 15), 1 | a)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
+interface LoadedDataset {
+  meta: DatasetMeta
+  /** little-endian f32 triples (nx, ny, value), nx/ny in [0, 1], pre-shuffled */
+  data: Float32Array
 }
 
-function earthquakes(w: number, h: number): HeatmapPoint[] {
-  const rand = rng(7)
-  const pts: HeatmapPoint[] = []
-  // two faults: a winding one and a straighter diagonal
-  for (let i = 0; i < 42_000; i++) {
-    const x = rand() * w
-    const baseY = rand() < 0.65
-      ? h * 0.35 + Math.sin(x / 140) * h * 0.14
-      : h * 0.82 - x * 0.14
-    const mag = rand()
-    pts.push({ x, y: baseY + (rand() + rand() - 1) * h * 0.05, value: 0.2 + mag * mag * 0.8 })
+const cache = new Map<DatasetId, Promise<LoadedDataset>>()
+
+function loadDataset(id: DatasetId): Promise<LoadedDataset> {
+  let pending = cache.get(id)
+  if (!pending) {
+    pending = (async () => {
+      const [meta, buf] = await Promise.all([
+        fetch(`/data/${id}.json`).then((r) => r.json()) as Promise<DatasetMeta>,
+        fetch(`/data/${id}.bin`).then((r) => r.arrayBuffer()),
+      ])
+      return { meta, data: new Float32Array(buf) }
+    })()
+    cache.set(id, pending)
   }
-  // aftershock clusters
-  for (let c = 0; c < 5; c++) {
-    const cx = rand() * w
-    const cy = rand() * h
-    for (let i = 0; i < 1600; i++) {
-      pts.push({ x: cx + (rand() + rand() - 1) * 42, y: cy + (rand() + rand() - 1) * 42, value: 0.5 + rand() * 0.5 })
+  return pending
+}
+
+/** Letterbox-project normalized points into canvas space. */
+function project(loaded: LoadedDataset, count: number, w: number, h: number): HeatmapPoint[] {
+  const [aw, ah] = loaded.meta.aspect
+  const scale = Math.min(w / aw, h / ah)
+  const ox = (w - aw * scale) / 2
+  const oy = (h - ah * scale) / 2
+  const n = Math.min(count, loaded.data.length / 3)
+  const points: HeatmapPoint[] = new Array(n)
+  for (let i = 0; i < n; i++) {
+    points[i] = {
+      x: ox + loaded.data[i * 3] * aw * scale,
+      y: oy + loaded.data[i * 3 + 1] * ah * scale,
+      value: loaded.data[i * 3 + 2],
     }
   }
-  return pts
+  return points
 }
 
-function taxi(w: number, h: number): HeatmapPoint[] {
-  const rand = rng(42)
-  const pts: HeatmapPoint[] = []
-  const cols = 10
-  const rows = 7
-  for (let i = 0; i < 48_000; i++) {
-    const gx = Math.floor(rand() * cols)
-    const gy = Math.floor(rand() * rows)
-    pts.push({
-      x: ((gx + 0.5) / cols) * w + (rand() + rand() - 1) * (w / cols) * 0.32,
-      y: ((gy + 0.5) / rows) * h + (rand() + rand() - 1) * (h / rows) * 0.32,
-      value: 0.3 + rand() * 0.4,
-    })
-  }
-  // downtown / airport hotspots
-  for (const [hx, hy, n] of [[0.3, 0.42, 7000], [0.72, 0.6, 5500], [0.86, 0.2, 3500]] as const) {
-    for (let i = 0; i < n; i++) {
-      pts.push({ x: hx * w + (rand() + rand() - 1) * 52, y: hy * h + (rand() + rand() - 1) * 52, value: 0.8 + rand() * 0.2 })
-    }
-  }
-  return pts
-}
+const currentMeta = ref<DatasetMeta | null>(null)
 
-function clicks(w: number, h: number): HeatmapPoint[] {
-  const rand = rng(5)
-  const pts: HeatmapPoint[] = []
-  const spread = (n: number, cx: number, cy: number, sx: number, sy: number, v: number) => {
-    for (let i = 0; i < n; i++) {
-      pts.push({ x: cx + (rand() + rand() - 1) * sx, y: cy + (rand() + rand() - 1) * sy, value: v * (0.6 + rand() * 0.4) })
-    }
-  }
-  spread(30_000, w / 2, h * 0.09, w * 0.42, 9, 0.9) // nav bar
-  spread(20_000, w * 0.11, h * 0.5, 26, h * 0.36, 0.8) // sidebar
-  spread(24_000, w * 0.55, h * 0.32, w * 0.15, h * 0.11, 0.8) // hero image
-  spread(8000, w * 0.45, h * 0.55, w * 0.12, 12, 0.7) // search input
-  spread(8000, w * 0.84, h * 0.55, 42, 18, 1) // CTA button
-  spread(10_000, w * 0.5, h * 0.945, w * 0.3, 8, 0.6) // footer links
-  return pts
-}
+const countOptions = computed(() => {
+  const total = currentMeta.value?.total ?? 0
+  const options = [...new Set([10_000, 50_000, 150_000].map((c) => Math.min(c, total)))]
+  return options
+})
 
-const GENERATORS: Record<Dataset, (w: number, h: number) => HeatmapPoint[]> = {
-  earthquakes,
-  taxi,
-  clicks,
-}
-
-function applyDataset() {
+async function applyDataset() {
   if (!heatmap || !el) return
-  const points = GENERATORS[dataset.value](el.clientWidth, el.clientHeight)
+  loading.value = true
   const start = performance.now()
-  heatmap.setPoints(points)
-  stats.points = points.length
-  stats.frameMs = Math.round((performance.now() - start) * 10) / 10
+  try {
+    const loaded = await loadDataset(dataset.value)
+    // a newer switch may have happened while fetching
+    if (!heatmap || !el) return
+    currentMeta.value = loaded.meta
+    if (!countOptions.value.includes(pointCount.value)) {
+      pointCount.value = countOptions.value[countOptions.value.length - 1] ?? loaded.meta.total
+    }
+    const points = project(loaded, pointCount.value, el.clientWidth, el.clientHeight)
+    heatmap.setPoints(points)
+    stats.points = points.length
+    stats.ms = Math.round((performance.now() - start) * 10) / 10
+    stats.source = loaded.meta.source
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    loading.value = false
+  }
 }
 
-watch(dataset, applyDataset)
+watch(dataset, async () => {
+  const def = DATASETS.find((d) => d.id === dataset.value)
+  if (def) heatmap?.setRadius(def.radius)
+  await applyDataset()
+})
+
+watch(pointCount, applyDataset)
+
+watch(gradientName, (name) => {
+  heatmap?.setGradient(GRADIENTS[name])
+})
 
 onMounted(async () => {
   el = host.value
@@ -126,14 +137,12 @@ onMounted(async () => {
       resolution: Math.min(window.devicePixelRatio || 1, 2),
     })
     el.appendChild(app.canvas)
-    // the fake-page skeleton overlay is absolutely positioned and would
-    // otherwise paint over the static canvas regardless of DOM order
-    app.canvas.style.position = 'relative'
 
     heatmap = new HeatmapLayer({
       width: el.clientWidth,
       height: el.clientHeight,
-      radius: 18,
+      radius: DATASETS[0]!.radius,
+      gradient: GRADIENTS[gradientName.value],
       maxIntensity: 'auto',
       resolution: 'adaptive',
     })
@@ -141,7 +150,7 @@ onMounted(async () => {
     // debug/e2e hook
     ;(window as unknown as { __rw?: unknown }).__rw = { app, heatmap }
 
-    applyDataset()
+    await applyDataset()
 
     const observer = new ResizeObserver(() => {
       heatmap?.resize(el!.clientWidth, el!.clientHeight)
@@ -161,6 +170,7 @@ onMounted(async () => {
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
+    loading.value = false
   }
 })
 
@@ -171,23 +181,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="overflow-hidden rounded-xl border border-neutral-200 dark:border-neutral-800">
-    <!-- canvas (+ fake page skeleton for the clicks dataset) -->
+    <!-- canvas -->
     <div ref="host" class="relative h-72 touch-none bg-neutral-50 dark:bg-neutral-900 sm:h-96">
-      <div v-show="dataset === 'clicks'" class="pointer-events-none absolute inset-0 p-[4%]">
-        <div class="flex h-full flex-col gap-[3%]">
-          <div class="h-[9%] rounded-md bg-neutral-200/70 dark:bg-neutral-800" />
-          <div class="flex min-h-0 flex-1 gap-[3%]">
-            <div class="w-[18%] rounded-md bg-neutral-200/70 dark:bg-neutral-800" />
-            <div class="flex flex-1 flex-col gap-[4%]">
-              <div class="h-[46%] rounded-md bg-neutral-200/70 dark:bg-neutral-800" />
-              <div class="flex items-center gap-[4%]">
-                <div class="h-8 flex-1 rounded-md bg-neutral-200/70 dark:bg-neutral-800" />
-                <div class="h-8 w-[26%] rounded-md bg-neutral-300 dark:bg-neutral-700" />
-              </div>
-            </div>
-          </div>
-          <div class="h-[8%] rounded-md bg-neutral-200/70 dark:bg-neutral-800" />
-        </div>
+      <div
+        v-if="loading && !error"
+        class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
+      >
+        loading dataset…
       </div>
       <div
         v-if="error"
@@ -202,28 +202,66 @@ onBeforeUnmount(() => {
       class="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-neutral-200 bg-white px-4 py-2.5 font-mono text-xs text-neutral-500 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-400"
     >
       <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ (stats.points / 1000).toFixed(1) }}k</strong> points</span>
-      <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.frameMs }}</strong> ms setPoints</span>
-      <span class="ml-auto hidden font-sans sm:inline">{{ DATASETS.find((d) => d.id === dataset)?.blurb }}</span>
+      <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.ms }}</strong> ms load</span>
+      <span class="ml-auto hidden font-sans sm:inline">{{ stats.source }}</span>
     </div>
 
-    <!-- dataset tabs -->
+    <!-- controls -->
     <div
-      class="flex items-center gap-3 border-t border-neutral-200 bg-neutral-50 px-4 py-3 text-sm dark:border-neutral-800 dark:bg-neutral-900/60"
+      class="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-neutral-200 bg-neutral-50 px-4 py-3 text-sm dark:border-neutral-800 dark:bg-neutral-900/60"
     >
-      <span class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Dataset</span>
-      <div class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
-        <button
-          v-for="d in DATASETS"
-          :key="d.id"
-          type="button"
-          class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
-          :class="dataset === d.id
-            ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
-            : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'"
-          @click="dataset = d.id"
-        >
-          {{ d.label }}
-        </button>
+      <div class="flex items-center gap-3">
+        <span class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Dataset</span>
+        <div class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+          <button
+            v-for="d in DATASETS"
+            :key="d.id"
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="dataset === d.id
+              ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+              : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'"
+            @click="dataset = d.id"
+          >
+            {{ d.id === 'nyc-taxi' ? 'NYC taxi' : d.id === 'gowalla-sf' ? 'Gowalla SF' : 'NYC POI' }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="countOptions.length > 1" class="flex items-center gap-3">
+        <span class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Points</span>
+        <div class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+          <button
+            v-for="c in countOptions"
+            :key="c"
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="pointCount === c
+              ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+              : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'"
+            @click="pointCount = c"
+          >
+            {{ (c / 1000).toFixed(0) }}k
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <span class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Theme</span>
+        <div class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+          <button
+            v-for="(_, name) in GRADIENTS"
+            :key="name"
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="gradientName === name
+              ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+              : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'"
+            @click="gradientName = name"
+          >
+            {{ name }}
+          </button>
+        </div>
       </div>
     </div>
   </div>

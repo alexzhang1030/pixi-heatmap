@@ -35,6 +35,10 @@ export interface HeatmapLayerLike {
   setPoints(points: HeatmapPoint[]): void
   addPoint(point: HeatmapPoint): void
   clear(): void
+  setRadius(radius: number): void
+  setGradient(gradient: Record<number, string>): void
+  setMinOpacity(minOpacity: number): void
+  setMaxIntensity(maxIntensity: number | 'auto'): void
   setZoom(zoom: number): void
   resumeAutoZoom(): void
   resize(width: number, height: number): void

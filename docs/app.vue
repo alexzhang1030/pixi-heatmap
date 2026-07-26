@@ -94,24 +94,22 @@ app.ticker.add(() => heatmap.update(app.renderer))`
 const realworldCode = `import { HeatmapLayer } from 'pixi-heatmap'
 
 declare const heatmap: HeatmapLayer
-declare function project(lng: number, lat: number): { x: number; y: number }
-
-interface EarthquakeGeoJSON {
-  features: {
-    geometry: { coordinates: number[] }
-    properties: { mag: number }
-  }[]
-}
+declare const heatmapWidth: number
+declare const heatmapHeight: number: 150k little-endian f32 triples (nx, ny, value) in [0, 1],
+// pre-projected with a cos(latitude) aspect fix — see scripts/build-datasets.py
 // ---cut---
-const res = await fetch('/data/earthquakes.geojson')
-const data: EarthquakeGeoJSON = await res.json()
+const buf = await fetch('/data/nyc-taxi.bin').then((r) => r.arrayBuffer())
+const data = new Float32Array(buf)
 
-heatmap.setPoints(
-  data.features.map((f) => ({
-    ...project(f.geometry.coordinates[0]!, f.geometry.coordinates[1]!),
-    value: f.properties.mag, // intensity carries the magnitude
-  })),
-)`
+const points = []
+for (let i = 0; i < data.length; i += 3) {
+  points.push({
+    x: data[i]! * heatmapWidth,
+    y: data[i + 1]! * heatmapHeight,
+    value: data[i + 2]!,
+  })
+}
+heatmap.setPoints(points) // 150k points, one call`
 </script>
 
 <template>
@@ -233,9 +231,9 @@ heatmap.setPoints(
       <section id="examples" class="scroll-mt-20 py-8">
         <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Real-world data</h2>
         <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          The layer doesn't care where points come from — GeoJSON features, GPS logs, or product analytics
+          The layer doesn't care where points come from — trip records, check-in logs, or POI extracts
           all reduce to <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">{ x, y, value }</code>.
-          Three generated datasets below stand in for the usual sources:
+          Three real datasets below, served as compact binary point clouds:
         </p>
         <div class="mt-4">
           <ClientOnly>

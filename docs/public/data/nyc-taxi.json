@@ -1,0 +1,9 @@
+{
+  "label": "NYC taxi pickups",
+  "source": "NYC TLC Yellow Taxi Trip Records (June 2025), pickup zones sampled uniformly",
+  "total": 149994,
+  "aspect": [
+    1.0,
+    0.96599
+  ]
+}

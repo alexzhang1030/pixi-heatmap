@@ -1,0 +1,9 @@
+{
+  "label": "Gowalla check-ins (SF Bay Area)",
+  "source": "Stanford SNAP Gowalla dataset, June 2009 \u2013 Oct 2010",
+  "total": 150000,
+  "aspect": [
+    0.949154,
+    1.0
+  ]
+}
