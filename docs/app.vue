@@ -206,7 +206,7 @@ heatmap.setPoints(points) // 150k points, one call`
       <section id="playground" class="scroll-mt-20 py-8">
         <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Playground</h2>
         <p class="mt-3 mb-4 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          Benchmark the live build: switch renderer backends, scale the dataset from 1k to 500k points,
+          Benchmark the live build: switch renderer backends, scale the NYC dataset from 1k to 150k points,
           and toggle the worker, aggregation, and adaptive-resolution pipeline stages.
         </p>
         <ClientOnly>
