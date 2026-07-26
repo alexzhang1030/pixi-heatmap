@@ -25,7 +25,9 @@ interface DatasetMeta {
 
 interface PlaygroundHandle {
   app: unknown
+  backend: Backend
   heatmap: HeatmapLayerLike
+  mode: Mode
   reset: () => void
   rotate: (delta: number) => void
   zoom: (factor: number) => void
@@ -338,7 +340,9 @@ async function rebuild() {
 
     playgroundHandle = {
       app,
+      backend: options.backend,
       heatmap,
+      mode: options.mode,
       reset,
       rotate: (delta) => rotateAt(delta, screenWidth / 2, screenHeight / 2),
       zoom: (factor) => zoomAt(factor, screenWidth / 2, screenHeight / 2),

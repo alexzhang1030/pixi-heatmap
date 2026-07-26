@@ -1,85 +1,123 @@
-import puppeteer from 'puppeteer-core';
-import fs from 'node:fs';
+import { writeFileSync } from "node:fs"
 
-const URL = 'http://localhost:3000/';
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+import puppeteer from "puppeteer-core"
+
+import { CHROME } from "./lib/browser.mjs"
 
 const browser = await puppeteer.launch({
   executablePath: CHROME,
-  headless: 'new',
-  args: ['--enable-unsafe-webgpu', '--window-size=1280,1000'],
-});
-const page = await browser.newPage();
-await page.setViewport({ width: 1280, height: 1000 });
-const errors = [];
-page.on('pageerror', (err) => errors.push(err.message));
+  headless: "new",
+  args: ["--enable-unsafe-webgpu", "--window-size=1280,1000"],
+})
+const page = await browser.newPage()
+const errors = []
 
-await page.goto(URL, { waitUntil: 'networkidle0', timeout: 30000 });
+await page.setViewport({ width: 1280, height: 1000 })
+page.on("console", (message) => {
+  if (message.type() === "error") errors.push(`[console] ${message.text()}`)
+})
+page.on("pageerror", (error) => errors.push(`[pageerror] ${error.message}`))
+
+await page.goto("http://localhost:3000/", {
+  waitUntil: "domcontentloaded",
+  timeout: 60_000,
+})
+await page.waitForFunction(() => globalThis.__playground?.heatmap, {
+  timeout: 60_000,
+})
 await page.evaluate(() => {
-  const el = [...document.querySelectorAll('h2')].find((n) => /playground/i.test(n.textContent ?? ''));
-  (el ?? document.body).scrollIntoView();
-});
-await new Promise((r) => setTimeout(r, 3000));
+  document
+    .querySelector("#playground")
+    ?.scrollIntoView({ block: "start", behavior: "instant" })
+})
 
 async function snap(name) {
   const dataUrl = await page.evaluate(async () => {
-    const { app } = window.__hm;
-    return app.renderer.extract.base64(app.stage);
-  });
-  fs.writeFileSync(name, Buffer.from(dataUrl.split(',')[1], 'base64'));
+    const { app } = globalThis.__playground
+
+    return app.renderer.extract.base64(app.stage)
+  })
+
+  writeFileSync(name, Buffer.from(dataUrl.split(",")[1], "base64"))
 }
 
 async function stats() {
   return page.evaluate(() => {
-    const bar = [...document.querySelectorAll('span')].find((s) => /fps/.test(s.textContent));
-    return bar?.parentElement?.textContent ?? '(no stats)';
-  });
+    const section = document.querySelector("#playground")
+
+    return [...(section?.querySelectorAll("span") ?? [])].find((span) =>
+      /fps/.test(span.textContent ?? ""),
+    )?.parentElement?.textContent
+  })
 }
 
-async function clickButton(text) {
-  await page.evaluate((t) => {
-    [...document.querySelectorAll('button')].find(
-      (x) => x.textContent.trim().toLowerCase() === t.toLowerCase(),
-    )?.click();
-  }, text);
+async function selectButton(text, state, value) {
+  await page.evaluate((label) => {
+    const section = document.querySelector("#playground")
+    const button = [...(section?.querySelectorAll("button") ?? [])].find(
+      (candidate) =>
+        candidate.textContent?.trim().toLowerCase() === label.toLowerCase(),
+    )
+
+    if (!button) throw new Error(`missing playground button: ${label}`)
+    button.click()
+  }, text)
+  await page.waitForFunction(
+    ({ property, expected }) =>
+      globalThis.__playground?.[property] === expected,
+    { timeout: 60_000 },
+    { property: state, expected: value },
+  )
 }
 
-async function setSlider(index, value) {
-  await page.evaluate(
-    ({ index, value }) => {
-      const sliders = [...document.querySelectorAll('input[type=range]')];
-      const s = sliders[index];
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(s, value);
-      s.dispatchEvent(new Event('input', { bubbles: true }));
-    },
-    { index, value },
-  );
+async function setPointSlider(value) {
+  await page.evaluate((nextValue) => {
+    const slider = document.querySelector('#playground input[type="range"]')
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set
+
+    if (!(slider instanceof HTMLInputElement) || !setter) {
+      throw new Error("missing playground point slider")
+    }
+
+    setter.call(slider, String(nextValue))
+    slider.dispatchEvent(new Event("input", { bubbles: true }))
+  }, value)
 }
 
-for (const backend of ['WEBGL', 'WEBGPU']) {
-  await clickButton(backend);
-  await new Promise((r) => setTimeout(r, 3000));
+for (const backend of ["webgl", "webgpu"]) {
+  await selectButton(backend, "backend", backend)
+  await setPointSlider(100)
+  await new Promise((resolve) => setTimeout(resolve, 4_000))
 
-  // 500k points static
-  await setSlider(0, 100);
-  await new Promise((r) => setTimeout(r, 8000));
-  console.log(`${backend} 500k static:`, await stats());
-  await snap(`scripts/stress-${backend.toLowerCase()}-500k.png`);
+  console.log(`${backend} 150k static:`, await stats())
+  await snap(`scripts/stress-${backend}-150k.png`)
 
-  // mouse-trail mode (decay) — move pointer to add heat
-  await clickButton('Mouse trail');
-  await new Promise((r) => setTimeout(r, 2500));
-  await page.mouse.move(400, 300);
-  await page.mouse.move(700, 350, { steps: 30 });
-  await new Promise((r) => setTimeout(r, 3000));
-  console.log(`${backend} trail:`, await stats());
-  await snap(`scripts/stress-${backend.toLowerCase()}-trail.png`);
+  await selectButton("Mouse trail", "mode", "trail")
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
 
-  // back to static, mid count for next backend
-  await clickButton('Static dataset');
-  await new Promise((r) => setTimeout(r, 1500));
+  const canvas = await page.$("#playground canvas")
+  const box = await canvas?.boundingBox()
+
+  if (!box) throw new Error("missing playground canvas")
+
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5)
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.55, {
+    steps: 30,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 2_000))
+
+  console.log(`${backend} trail:`, await stats())
+  await snap(`scripts/stress-${backend}-trail.png`)
+  await selectButton("Static dataset", "mode", "static")
 }
 
-console.log('pageerrors:', errors.length ? errors.join(' | ') : '(none)');
-await browser.close();
+await browser.close()
+
+if (errors.length > 0) {
+  throw new Error(`browser errors: ${errors.join(" | ")}`)
+}
+
+console.log("browser errors: 0")
