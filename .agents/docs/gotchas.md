@@ -65,3 +65,10 @@ Three measurement artifacts cost real time during the trail-flicker hunt: the pl
 ## Canvas under overlays: positioned beats static
 
 A pixi canvas appended to a container is `position: static`, so any absolutely-positioned overlay in the same stacking context paints **on top of it** regardless of DOM order. In the RealWorldDemo the fake-page skeleton silently hid exactly the heat blobs that sat behind its blocks (sidebar/hero), looking like a rendering bug — the data and pipeline were fine. Fix: `app.canvas.style.position = 'relative'` so DOM order decides. When a heatmap region "doesn't render" behind UI overlays, check paint order before suspecting intensity normalization.
+
+## pixi-viewport integration traps (v6.0.3)
+
+- `passiveWheel` **defaults to `true` in v6** (was `false` in v5): the wheel listener is passive, so nothing can `preventDefault()` and the page scrolls/zooms together with the map. Pass `passiveWheel: false` whenever the viewport should own wheel gestures.
+- The wheel plugin's `keyToPress` gate tracks **physical** keydown/keyup only. A trackpad pinch arrives as a `ctrlKey` wheel event with no key event at all — it fails the gate, isn't prevented, and the browser performs a **page zoom**. The demo patches the plugin's `wheel()` to let `ctrlKey` events through (`ViewportDemo.client.vue`); combined with `trackpadPinch: true` that also gives ctrl+scroll the smooth pinch path.
+- `drag({ mouseButtons: 'middle' })` does **not** block touch panning — `checkButtons` applies the button filter to `pointerType === 'mouse'` only. Safe to combine with mobile `pinch()`.
+- `el.innerHTML = ''` on a Vue-rendered container wipes nodes Vue still owns (hint/attribution overlays silently vanish on the next rebuild). Give the pixi canvas its own child mount node and clear only that.

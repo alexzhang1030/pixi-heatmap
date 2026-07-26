@@ -66,13 +66,13 @@ function project(loaded: LoadedDataset, count: number, w: number, h: number): He
   const ox = (w - aw * scale) / 2
   const oy = (h - ah * scale) / 2
   const n = Math.min(count, loaded.data.length / 3)
-  const points: HeatmapPoint[] = new Array(n)
+  const points: HeatmapPoint[] = []
   for (let i = 0; i < n; i++) {
-    points[i] = {
-      x: ox + loaded.data[i * 3] * aw * scale,
-      y: oy + loaded.data[i * 3 + 1] * ah * scale,
-      value: loaded.data[i * 3 + 2],
-    }
+    points.push({
+      x: ox + loaded.data[i * 3]! * aw * scale,
+      y: oy + loaded.data[i * 3 + 1]! * ah * scale,
+      value: loaded.data[i * 3 + 2]!,
+    })
   }
   return points
 }

@@ -25,8 +25,12 @@ OUT.mkdir(parents=True, exist_ok=True)
 random.seed(20260725)
 
 
-def write_dataset(name, label, source, points, value_of=None):
-    """points: [(lng, lat)] — project with cos(lat0) correction, keep aspect."""
+def write_dataset(name, label, source, points, value_of=None, geo=False):
+    """points: [(lng, lat)] — project with cos(lat0) correction, keep aspect.
+
+    geo=True also writes <name>-geo.bin (f32 lng/lat pairs in the same point
+    order) and a lng/lat bbox in the meta, for the map viewport demo.
+    """
     lat0 = math.radians(sum(p[1] for p in points) / len(points))
     kx = math.cos(lat0)
     xs = [p[0] * kx for p in points]
@@ -36,14 +40,19 @@ def write_dataset(name, label, source, points, value_of=None):
     span = max(max_x - min_x, max_y - min_y)
 
     buf = bytearray()
+    geo_buf = bytearray() if geo else None
     for i, (lng, lat) in enumerate(points):
         nx = (xs[i] - min_x) / span
         # flip y so north is up
         ny = 1.0 - (ys[i] - min_y) / span
         v = value_of(i) if value_of else 1.0
         buf += struct.pack("<fff", nx, ny, v)
+        if geo:
+            geo_buf += struct.pack("<ff", lng, lat)
 
     (OUT / f"{name}.bin").write_bytes(bytes(buf))
+    if geo:
+        (OUT / f"{name}-geo.bin").write_bytes(bytes(geo_buf))
     aspect = (max_x - min_x) / span, (max_y - min_y) / span
     meta = {
         "label": label,
@@ -51,6 +60,13 @@ def write_dataset(name, label, source, points, value_of=None):
         "total": len(points),
         "aspect": [round(a, 6) for a in aspect],
     }
+    if geo:
+        meta["bbox"] = [
+            round(min(p[0] for p in points), 6),
+            round(min(p[1] for p in points), 6),
+            round(max(p[0] for p in points), 6),
+            round(max(p[1] for p in points), 6),
+        ]
     (OUT / f"{name}.json").write_text(json.dumps(meta, indent=2))
     print(f"{name}: {len(points)} points -> {(OUT / (name + '.bin')).stat().st_size / 1e6:.1f} MB, aspect {meta['aspect']}")
 
@@ -96,6 +112,7 @@ def taxi():
         "NYC taxi pickups",
         "NYC TLC Yellow Taxi Trip Records (June 2025), pickup zones sampled uniformly",
         points,
+        geo=True,
     )
 
 
@@ -141,6 +158,12 @@ def poi():
     )
 
 
-taxi()
-gowalla()
-poi()
+import sys
+
+only = set(sys.argv[1:])
+if not only or "taxi" in only:
+    taxi()
+if not only or "gowalla" in only:
+    gowalla()
+if not only or "poi" in only:
+    poi()

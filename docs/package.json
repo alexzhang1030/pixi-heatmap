@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@shikijs/twoslash": "^4.3.1",
+    "@vueuse/core": "^14.3.0",
     "nuxt": "^4.5.0",
     "pixi-heatmap": "workspace:*",
     "pixi-viewport": "6.0.3",

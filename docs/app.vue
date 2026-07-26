@@ -75,15 +75,20 @@ import { Viewport } from 'pixi-viewport'
 const viewport = new Viewport({
   screenWidth: app.screen.width,
   screenHeight: app.screen.height,
-  worldWidth: 2400,
-  worldHeight: 1600,
+  worldWidth: 41_000, // meters (EPSG:3857, re-origined to the data)
+  worldHeight: 40_000,
+  passiveWheel: false, // let the map own ctrl+scroll, page keeps plain scroll
   events: app.renderer.events,
 })
 app.stage.addChild(viewport)
-viewport.drag().pinch().wheel().decelerate()
+viewport
+  .drag({ mouseButtons: 'middle' }) // touch pan still works
+  .pinch()
+  .wheel({ keyToPress: ['ControlLeft', 'MetaLeft'], trackpadPinch: true })
+  .clampZoom({ minScale: 0.01, maxScale: 1.4 })
 
 // width/height are the world size; points use world coordinates
-const heatmap = new HeatmapLayer({ width: 2400, height: 1600 })
+const heatmap = new HeatmapLayer({ width: 41_000, height: 40_000, radius: 22 })
 heatmap.setPoints(worldPoints)
 viewport.addChild(heatmap)
 
@@ -95,7 +100,9 @@ const realworldCode = `import { HeatmapLayer } from 'pixi-heatmap'
 
 declare const heatmap: HeatmapLayer
 declare const heatmapWidth: number
-declare const heatmapHeight: number: 150k little-endian f32 triples (nx, ny, value) in [0, 1],
+declare const heatmapHeight: number
+
+// NYC taxi pickups: 150k little-endian f32 triples (nx, ny, value) in [0, 1],
 // pre-projected with a cos(latitude) aspect fix — see scripts/build-datasets.py
 // ---cut---
 const buf = await fetch('/data/nyc-taxi.bin').then((r) => r.arrayBuffer())
@@ -215,7 +222,9 @@ heatmap.setPoints(points) // 150k points, one call`
           and it follows pan, zoom and rotation with zero configuration — the layer tracks its own
           <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">worldTransform</code>,
           so no <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">setZoom()</code>
-          calls or event wiring are needed. Drag and scroll the demo:
+          calls or event wiring are needed. Below, 150k NYC taxi pickups over a live tile map:
+          <kbd class="rounded border border-neutral-300 px-1 font-mono text-[11px] dark:border-neutral-700">⌘/Ctrl</kbd> + scroll
+          to zoom, middle-drag to pan (touch: drag and pinch).
         </p>
         <div class="mt-4">
           <ClientOnly>

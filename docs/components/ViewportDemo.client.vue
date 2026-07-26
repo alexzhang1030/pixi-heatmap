@@ -1,39 +1,135 @@
 <script setup lang="ts">
+import { useElementSize, useMediaQuery } from '@vueuse/core'
 import type { HeatmapLayerLike, HeatmapPoint } from '~/utils/heatmap-contract'
 
 type Backend = 'webgl' | 'webgpu'
 
-const WORLD_WIDTH = 2400
-const WORLD_HEIGHT = 1600
+// EPSG:3857 web mercator — the same projection the map tiles use, so the
+// heatmap and the base map share one world space (meters, re-origined to the
+// data bbox center; y flipped so north is up).
+const EARTH_R = 6378137
+const EARTH_CIRC = 2 * Math.PI * EARTH_R
+const TILE_MIN_Z = 9
+const TILE_MAX_Z = 18
+// The heatmap layer's width/height are also its accumulation-texture size in
+// px (× resolution scale), so raw 3857 meters (~54 km) would blow past GPU
+// texture limits. Shrink the shared world space: 1 world unit = 50 m.
+const WORLD_SCALE = 1 / 50
+
+function mercX(lng: number) {
+  return (EARTH_R * lng * Math.PI) / 180
+}
+function mercY(lat: number) {
+  return EARTH_R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
+}
 
 const host = ref<HTMLElement | null>(null)
+const canvasHost = ref<HTMLElement | null>(null)
 const error = ref('')
+const loading = ref(true)
 
 const backend = ref<Backend>('webgl')
 const stats = reactive({ fps: 0, frameMs: 0, zoom: 1 })
 
+const { width: hostWidth, height: hostHeight } = useElementSize(host)
+const isCoarsePointer = useMediaQuery('(pointer: coarse)')
+const colorMode = useColorMode()
+
+const hint = computed(() =>
+  isCoarsePointer.value
+    ? 'drag to pan · pinch to zoom'
+    : '⌘/Ctrl + scroll to zoom · middle-drag to pan',
+)
+
+interface ViewportHandle {
+  resize: (w: number, h: number) => void
+  setTiles: (style: 'dark' | 'light') => void
+}
+
+let viewportHandle: ViewportHandle | undefined
 let cleanup: (() => void) | undefined
 let rebuildTimer: ReturnType<typeof setTimeout> | undefined
 let rebuilding = false
 let pendingRebuild = false
 
-function makeWorldPoints(count: number): HeatmapPoint[] {
-  // city-like clusters scattered across the world
-  const clusters = Array.from({ length: 10 }, () => ({
-    cx: 100 + Math.random() * (WORLD_WIDTH - 200),
-    cy: 100 + Math.random() * (WORLD_HEIGHT - 200),
-    spread: 40 + Math.random() * 140,
-  }))
-  const points: HeatmapPoint[] = []
-  for (let i = 0; i < count; i++) {
-    const c = clusters[i % clusters.length]!
-    points.push({
-      x: c.cx + (Math.random() + Math.random() - 1) * c.spread,
-      y: c.cy + (Math.random() + Math.random() - 1) * c.spread,
-      value: 0.4 + Math.random() * 0.6,
-    })
+type Pixi = Awaited<ReturnType<typeof loadPixiHeatmap>>['pixi']
+
+/**
+ * Minimal slippy-map layer: covers the viewport's visible rect with OSM tiles
+ * at the zoom level matching the current viewport scale. Tiles are positioned
+ * in the shared 3857 world space, so pan/zoom/rotate need nothing else.
+ */
+function createTileLayer(pixi: Pixi, viewport: any, origin: { x: number; y: number }) {
+  const container = new pixi.Container()
+  const sprites = new Map<string, any>()
+  let style: 'dark' | 'light' = 'dark'
+  let generation = 0
+
+  const tileUrl = (z: number, x: number, y: number) => {
+    const retina = window.devicePixelRatio > 1.5 ? '@2x' : ''
+    return `https://basemaps.cartocdn.com/${style}_all/${z}/${x}/${y}${retina}.png`
   }
-  return points
+
+  function update() {
+    // viewport units → meters: scale.x is px/unit, so px/m = scale * WORLD_SCALE
+    const metersPerPx = 1 / (viewport.scale.x * WORLD_SCALE)
+    const z = Math.min(
+      TILE_MAX_Z,
+      Math.max(TILE_MIN_Z, Math.round(Math.log2(EARTH_CIRC / (256 * metersPerPx)))),
+    )
+    const tileMeters = EARTH_CIRC / 2 ** z
+    // visible rect: viewport world units → origin-relative meters
+    const tlU = viewport.toWorld(0, 0)
+    const brU = viewport.toWorld(viewport.screenWidth, viewport.screenHeight)
+    const tl = { x: tlU.x / WORLD_SCALE, y: tlU.y / WORLD_SCALE }
+    const br = { x: brU.x / WORLD_SCALE, y: brU.y / WORLD_SCALE }
+    // local world → global 3857: X = lx + origin.x, Y = origin.y - ly
+    const tx0 = Math.max(0, Math.floor((tl.x + origin.x + EARTH_CIRC / 2) / tileMeters))
+    const ty0 = Math.max(0, Math.floor((EARTH_CIRC / 2 - (origin.y - tl.y)) / tileMeters))
+    const tx1 = Math.min(2 ** z - 1, Math.floor((br.x + origin.x + EARTH_CIRC / 2) / tileMeters))
+    const ty1 = Math.min(2 ** z - 1, Math.floor((EARTH_CIRC / 2 - (origin.y - br.y)) / tileMeters))
+
+    const gen = generation
+    const needed = new Set<string>()
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let ty = ty0; ty <= ty1; ty++) {
+        const key = `${style}/${z}/${tx}/${ty}`
+        needed.add(key)
+        if (sprites.has(key)) continue
+        const sprite = new pixi.Sprite(pixi.Texture.EMPTY)
+        sprite.position.set(
+          (-EARTH_CIRC / 2 + tx * tileMeters - origin.x) * WORLD_SCALE,
+          -(EARTH_CIRC / 2 - ty * tileMeters - origin.y) * WORLD_SCALE,
+        )
+        sprite.width = sprite.height = tileMeters * WORLD_SCALE
+        sprites.set(key, sprite)
+        container.addChild(sprite)
+        pixi.Assets.load(tileUrl(z, tx, ty))
+          .then((texture: any) => {
+            if (generation === gen && sprites.get(key) === sprite) sprite.texture = texture
+          })
+          .catch(() => {})
+      }
+    }
+    for (const [key, sprite] of sprites) {
+      if (!needed.has(key)) {
+        sprites.delete(key)
+        sprite.destroy()
+      }
+    }
+  }
+
+  function setStyle(next: 'dark' | 'light') {
+    if (next === style) return
+    style = next
+    generation++
+    for (const [, sprite] of sprites) sprite.destroy()
+    sprites.clear()
+    update()
+  }
+
+  viewport.on('moved', update)
+  return { container, update, setStyle }
 }
 
 async function rebuild() {
@@ -43,18 +139,35 @@ async function rebuild() {
   }
   rebuilding = true
   error.value = ''
+  loading.value = true
   cleanup?.()
   cleanup = undefined
+  viewportHandle = undefined
 
-  const el = host.value
+  const el = canvasHost.value
   try {
     if (!el) return
+    // wipe the previous renderer's canvas (this node is canvas-only — the
+    // Vue-rendered overlays live on siblings, so this stays safe)
     el.innerHTML = ''
 
-    const [{ Viewport }, { pixi, HeatmapLayer }] = await Promise.all([
+    const [{ Viewport }, { pixi, HeatmapLayer }, metaRes, geoRes] = await Promise.all([
       import('pixi-viewport'),
       loadPixiHeatmap(),
+      fetch('/data/nyc-taxi.json'),
+      fetch('/data/nyc-taxi-geo.bin'),
     ])
+    const meta = (await metaRes.json()) as { bbox: [number, number, number, number]; total: number }
+    const geo = new Float32Array(await geoRes.arrayBuffer())
+
+    // world origin: bbox center in 3857; world size in shrunk world units
+    const [minLng, minLat, maxLng, maxLat] = meta.bbox
+    const origin = {
+      x: (mercX(minLng) + mercX(maxLng)) / 2,
+      y: (mercY(minLat) + mercY(maxLat)) / 2,
+    }
+    const worldWidth = (mercX(maxLng) - mercX(minLng)) * WORLD_SCALE
+    const worldHeight = (mercY(maxLat) - mercY(minLat)) * WORLD_SCALE
 
     const app = new pixi.Application()
     await app.init({
@@ -70,31 +183,89 @@ async function rebuild() {
     const viewport = new Viewport({
       screenWidth: el.clientWidth,
       screenHeight: el.clientHeight,
-      worldWidth: WORLD_WIDTH,
-      worldHeight: WORLD_HEIGHT,
+      worldWidth,
+      worldHeight,
+      // non-passive wheel so we can preventDefault() while ctrl-zooming —
+      // without this the page scrolls (or the browser page-zooms on a
+      // trackpad pinch) at the same time
+      passiveWheel: false,
       events: app.renderer.events,
     })
     app.stage.addChild(viewport as never)
-    viewport.drag().pinch().wheel().decelerate()
-    viewport.fitWorld(true)
+
+    // frame the data, then clamp zoom relative to that framing
+    const fitScale = 0.92 * Math.min(el.clientWidth / worldWidth, el.clientHeight / worldHeight)
+    viewport.setZoom(fitScale)
+    viewport.moveCenter(0, 0)
+
+    viewport
+      .drag({ mouseButtons: 'middle' }) // touch pan is unaffected (filter is mouse-only)
+      .pinch()
+      .decelerate()
+      .clampZoom({ minScale: fitScale * 0.6, maxScale: fitScale * 80 })
+      .wheel({
+        keyToPress: ['ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight'],
+        trackpadPinch: true,
+      })
+
+    // The wheel plugin's keyToPress gate only tracks physical keys, but a
+    // trackpad pinch arrives as a ctrlKey wheel event with no keydown — it
+    // would fall through to a browser page-zoom. Let ctrlKey events through
+    // the gate so they always zoom the map (and get preventDefault'ed).
+    const wheelPlugin = viewport.plugins.get('wheel') as any
+    const originalWheel = wheelPlugin.wheel.bind(wheelPlugin)
+    wheelPlugin.wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || wheelPlugin.keyIsPressed) return originalWheel(event)
+      wheelPlugin.checkKeyPress = () => true
+      try {
+        return originalWheel(event)
+      } finally {
+        wheelPlugin.checkKeyPress = () => wheelPlugin.keyIsPressed
+      }
+    }
+
+    // base map under the heatmap
+    const tiles = createTileLayer(pixi, viewport, origin)
+    viewport.addChild(tiles.container as never)
+    tiles.setStyle(colorMode.value === 'dark' ? 'dark' : 'light')
+    tiles.update()
+
+    // taxi pickups → layer-local points ([0, worldWidth]×[0, worldHeight],
+    // north up); the layer itself is then positioned so its local (0,0) lands
+    // on the shared 3857 world space the tiles use
+    const minMercX = mercX(minLng)
+    const maxMercY = mercY(maxLat)
+    const points: HeatmapPoint[] = []
+    for (let i = 0; i < geo.length; i += 2) {
+      points.push({
+        x: (mercX(geo[i]!) - minMercX) * WORLD_SCALE,
+        y: (maxMercY - mercY(geo[i + 1]!)) * WORLD_SCALE,
+        value: 1,
+      })
+    }
 
     // Zero viewport-specific configuration: the layer tracks its
-    // worldTransform, so pan / rotate / zoom just work.
+    // worldTransform, so pan / rotate / zoom just work. radius is
+    // screen-constant (effective world radius = radius / zoom).
     const heatmap: HeatmapLayerLike = new HeatmapLayer({
-      width: WORLD_WIDTH,
-      height: WORLD_HEIGHT,
-      radius: 35,
+      width: worldWidth,
+      height: worldHeight,
+      radius: 14,
       maxIntensity: 'auto',
     })
-    heatmap.setPoints(makeWorldPoints(40_000))
+    heatmap.setPoints(points)
+    ;(heatmap as never as { position: { set: (x: number, y: number) => void } }).position.set(
+      -worldWidth / 2,
+      -worldHeight / 2,
+    )
     viewport.addChild(heatmap as never)
     // debug/e2e hook
     ;(window as unknown as { __hm?: unknown }).__hm = { app, heatmap, viewport }
 
-    const observer = new ResizeObserver(() => {
-      viewport.resize(el.clientWidth, el.clientHeight, WORLD_WIDTH, WORLD_HEIGHT)
-    })
-    observer.observe(el)
+    viewportHandle = {
+      resize: (w, h) => viewport.resize(w, h, worldWidth, worldHeight),
+      setTiles: (style) => tiles.setStyle(style),
+    }
 
     let emaFps = 0
     let emaMs = 0
@@ -113,12 +284,13 @@ async function rebuild() {
       if (frames % 15 === 0) {
         stats.fps = Math.round(emaFps)
         stats.frameMs = Math.round(emaMs * 100) / 100
-        stats.zoom = Math.round(viewport.scale.x * 100) / 100
+        stats.zoom = Math.round((viewport.scale.x / fitScale) * 100) / 100
       }
     })
 
+    loading.value = false
+
     cleanup = () => {
-      observer.disconnect()
       // NOTE: do not pass `true` here — that releases pixi's global resource
       // pools (shared batch pool etc.) and crashes any other live pixi app on
       // the page (the hero demo) with "Cannot read properties of null".
@@ -126,6 +298,7 @@ async function rebuild() {
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
+    loading.value = false
   } finally {
     rebuilding = false
     if (pendingRebuild) {
@@ -142,6 +315,15 @@ function scheduleRebuild() {
 
 watch(backend, scheduleRebuild)
 
+watch([hostWidth, hostHeight], ([w, h]) => {
+  if (w > 0 && h > 0) viewportHandle?.resize(w, h)
+})
+
+watch(
+  () => colorMode.value,
+  (mode) => viewportHandle?.setTiles(mode === 'dark' ? 'dark' : 'light'),
+)
+
 onMounted(() => void rebuild())
 
 onBeforeUnmount(() => {
@@ -153,17 +335,29 @@ onBeforeUnmount(() => {
 <template>
   <div class="overflow-hidden rounded-xl border border-neutral-200 dark:border-neutral-800">
     <!-- canvas -->
-    <div ref="host" class="relative h-72 touch-none bg-neutral-50 dark:bg-neutral-900 sm:h-96">
+    <div ref="host" class="relative h-72 touch-none bg-neutral-100 dark:bg-neutral-950 sm:h-96">
+      <div ref="canvasHost" class="absolute inset-0" />
+      <div
+        v-if="loading && !error"
+        class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
+      >
+        loading map…
+      </div>
       <div
         v-if="error"
-        class="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-neutral-500 dark:text-neutral-400"
+        class="absolute inset-0 z-10 flex items-center justify-center p-6 text-center text-sm text-neutral-500 dark:text-neutral-400"
       >
         {{ error }}
       </div>
       <div
-        class="pointer-events-none absolute left-3 top-3 rounded-md bg-white/80 px-2 py-1 font-mono text-[11px] text-neutral-500 backdrop-blur dark:bg-neutral-950/80 dark:text-neutral-400"
+        class="pointer-events-none absolute left-3 top-3 z-10 rounded-md bg-white/80 px-2 py-1 font-mono text-[11px] text-neutral-500 backdrop-blur dark:bg-neutral-950/80 dark:text-neutral-400"
       >
-        drag to pan · scroll to zoom
+        {{ hint }}
+      </div>
+      <div
+        class="pointer-events-none absolute bottom-2 right-3 z-10 font-sans text-[10px] text-neutral-400 dark:text-neutral-500"
+      >
+        © OpenStreetMap contributors © CARTO · NYC TLC
       </div>
     </div>
 
@@ -173,7 +367,8 @@ onBeforeUnmount(() => {
     >
       <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.fps }}</strong> fps</span>
       <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.frameMs }}</strong> ms update</span>
-      <span>viewport zoom <strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.zoom }}×</strong></span>
+      <span>zoom <strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.zoom }}×</strong></span>
+      <span class="hidden sm:inline"><strong class="font-medium text-neutral-900 dark:text-neutral-100">150k</strong> pickups</span>
       <span class="ml-auto uppercase">{{ backend }}</span>
     </div>
 
