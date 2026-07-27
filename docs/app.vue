@@ -29,6 +29,8 @@ const heatmap = new HeatmapLayer({
   width: 800,
   height: 600,
   radius: 25,                   // kernel radius in px
+  minZoom: 0.5,                 // cap zoom-out kernel growth
+  maxZoom: 16,                  // cap zoom-in kernel shrinkage
   gradient: {                   // color ramp stops
     0: '#2b83ba',
     0.5: '#abdda4',
@@ -57,7 +59,10 @@ const heatmap = new HeatmapLayer({
 let cursor = { x: 0, y: 0 }
 app.canvas.addEventListener('pointermove', (e) => {
   const rect = app.canvas.getBoundingClientRect()
-  cursor = { x: e.clientX - rect.left, y: e.clientY - rect.top }
+  cursor = {
+    x: ((e.clientX - rect.left) / rect.width) * app.screen.width,
+    y: ((e.clientY - rect.top) / rect.height) * app.screen.height,
+  }
 })
 
 app.ticker.add(() => {
@@ -129,7 +134,13 @@ const scaledPoints = worldPoints.map((point) => ({
   y: point.y * WORLD_SCALE,
   value: point.value,
 }))
-const heatmap = new HeatmapLayer({ width: worldWidth, height: worldHeight, radius: 22 })
+const heatmap = new HeatmapLayer({
+  width: worldWidth,
+  height: worldHeight,
+  radius: 22,
+  minZoom: 1,
+  maxZoom: 20,
+})
 heatmap.setPoints(scaledPoints)
 viewport.addChild(heatmap)
 
@@ -331,6 +342,12 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
           <ApiEntry name="width" type="number">Width of the heatmap in pixels. Required.</ApiEntry>
           <ApiEntry name="height" type="number">Height of the heatmap in pixels. Required.</ApiEntry>
           <ApiEntry name="radius" type="number" default-value="25">Kernel radius of each point, in pixels.</ApiEntry>
+          <ApiEntry name="minZoom" type="number">
+            Lower bound for the effective zoom used by kernel compensation and radius-derived aggregation.
+          </ApiEntry>
+          <ApiEntry name="maxZoom" type="number">
+            Upper bound for the effective zoom used by kernel compensation and radius-derived aggregation.
+          </ApiEntry>
           <ApiEntry name="gradient" type="Record<number, string>" default-value="blue → red ramp">
             Color ramp stops as offset → color, from 0 (cold) to 1 (hot).
           </ApiEntry>
@@ -385,7 +402,9 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
           <ApiEntry name="setZoom(zoom)" type="(zoom: number) => void">
             Pin the kernel scaling manually and stop following ancestor transforms. By default the layer
             auto-tracks its <code class="font-mono text-[13px]">worldTransform</code> scale, which keeps
-            on-screen density stable inside scaled parents such as pixi-viewport.
+            on-screen density stable inside scaled parents such as pixi-viewport. Configured
+            <code class="font-mono text-[13px]">minZoom</code> and
+            <code class="font-mono text-[13px]">maxZoom</code> clamp this effective value while display transforms keep scaling.
           </ApiEntry>
           <ApiEntry name="resumeAutoZoom()" type="() => void">
             Re-enable worldTransform tracking after a manual <code class="font-mono text-[13px]">setZoom()</code>.

@@ -48,7 +48,8 @@
     "test": "vitest run",
     "prepublishOnly": "pnpm test && pnpm lint && pnpm typecheck && pnpm build",
     "docs:dev": "pnpm --filter pixi-heatmap-docs dev",
-    "docs:build": "pnpm --filter pixi-heatmap-docs build"
+    "docs:build": "pnpm --filter pixi-heatmap-docs build",
+    "docs:check-cursor": "node scripts/check-hero-cursor.mjs"
   },
   "peerDependencies": {
     "pixi.js": "^8.0.0"

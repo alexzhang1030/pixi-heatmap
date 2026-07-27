@@ -137,6 +137,7 @@ pnpm test         # vitest — data layer, gradient, aggregation, adaptive contr
 node scripts/verify-heatmap.mjs   # headless-Chrome e2e: both backends, pixel readback
 node scripts/verify-draw-calls.mjs # 500k direct path: one splat draw + one colorize draw
 node scripts/stress-heatmap.mjs   # playground static + trail-mode stress, saves screenshots
+pnpm docs:check-cursor             # homepage cursor alignment at DPR 2
 ```
 
 ## Credits

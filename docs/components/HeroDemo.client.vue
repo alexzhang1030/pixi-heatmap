@@ -21,7 +21,8 @@ onMounted(async () => {
 
     const app = new pixi.Application()
     await app.init({
-      resizeTo: el,
+      width: el.clientWidth,
+      height: el.clientHeight,
       backgroundAlpha: 0,
       antialias: true,
       autoDensity: true,
@@ -60,9 +61,14 @@ onMounted(async () => {
     // keeps feeding a little heat every frame, so it slowly turns red.
     let cursor: { x: number; y: number } | null = null
     const onPointerMove = (event: PointerEvent) => {
-      const rect = el.getBoundingClientRect()
+      const rect = app.canvas.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) return
+
       interacted.value = true
-      cursor = { x: event.clientX - rect.left, y: event.clientY - rect.top }
+      cursor = {
+        x: ((event.clientX - rect.left) / rect.width) * app.screen.width,
+        y: ((event.clientY - rect.top) / rect.height) * app.screen.height,
+      }
     }
     // leaving the area stops the feed — don't keep heating the last position
     const onPointerLeave = () => {
@@ -72,7 +78,11 @@ onMounted(async () => {
     el.addEventListener('pointerleave', onPointerLeave)
 
     const observer = new ResizeObserver(() => {
-      heatmap.resize(el.clientWidth, el.clientHeight)
+      const width = el.clientWidth
+      const height = el.clientHeight
+
+      app.renderer.resize(width, height)
+      heatmap.resize(width, height)
     })
     observer.observe(el)
 

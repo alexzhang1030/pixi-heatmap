@@ -93,6 +93,8 @@ Large refined corrections can move the whole LUT domain in one frame. Float accu
 
 Pixi refreshes `worldTransform` during render traversal, so a prerender listener can observe the previous frame after its parent scale changes. `HeatmapLayer` reads parented transforms through `getGlobalTransform()` before deriving zoom, which synchronizes the effective radius and re-splat on the first rendered frame. The default aggregation cell follows `effectiveRadius / 4`; its zoom rebuild waits 150 ms while the current accumulation texture stays visible. This keeps interactive zoom colored continuously and replaces the aggregation source once the new cell result lands.
 
+Extreme zoom-out can expand the effective local radius and its derived aggregation cell until separate regions merge. Configure `minZoom` to cap that growth; `maxZoom` provides the matching upper bound for zoom-in. The clamp applies to the heatmap's effective zoom, while the viewport keeps its own visual scale range.
+
 ## Adaptive resize waits for zoom aggregation
 
 `_resizeTargets()` binds a freshly created accumulation texture to the colorize mesh. A zoom aggregation replacement may still be preparing its master splat buffers at that moment. Applying both transitions in one update exposes the empty target for one outer render, producing a full gray flash. Adaptive scale changes now wait while zoom aggregation is scheduled, running, or backed by stale append buffers. The replacement splats into the populated target first; the following frame resizes and immediately performs a complete splat.
@@ -135,6 +137,10 @@ The half-float RT clamps representable values at ~65504; a point (or aggregated 
 ## Canvas under overlays: positioned beats static
 
 A pixi canvas appended to a container is `position: static`, so any absolutely-positioned overlay in the same stacking context paints **on top of it** regardless of DOM order. In the RealWorldDemo the fake-page skeleton silently hid exactly the heat blobs that sat behind its blocks (sidebar/hero), looking like a rendering bug — the data and pipeline were fine. Fix: `app.canvas.style.position = 'relative'` so DOM order decides. When a heatmap region "doesn't render" behind UI overlays, check paint order before suspecting intensity normalization.
+
+## Pointer coordinates follow the canvas drawing space
+
+Container border coordinates differ from the canvas content origin, and CSS scaling changes the ratio between client pixels and Pixi screen units. Map pointer coordinates through `app.canvas.getBoundingClientRect()` and multiply each normalized axis by `app.screen.width` or `app.screen.height`. Resize the renderer and heatmap together from one `ResizeObserver` callback. `scripts/check-hero-cursor.mjs` verifies bordered and CSS-scaled homepage states at DPR 2.
 
 ## pixi-viewport integration traps (v6.0.3)
 
