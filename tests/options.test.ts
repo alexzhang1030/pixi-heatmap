@@ -22,6 +22,8 @@ describe("HeatmapLayer option validation", () => {
     [{ width: 100, height: 100, decay: -0.1 }, "decay"],
     [{ width: 100, height: 100, decay: 1.1 }, "decay"],
     [{ width: 100, height: 100, minOpacity: 1.1 }, "minOpacity"],
+    [{ width: 100, height: 100, minZoom: 0 }, "minZoom"],
+    [{ width: 100, height: 100, maxZoom: Number.POSITIVE_INFINITY }, "maxZoom"],
   ] as const)("rejects invalid %s", (options, field) => {
     expect(() => new HeatmapLayer(options)).toThrow(
       new RegExp(`${field}.*finite|${field}.*between`),
@@ -37,6 +39,18 @@ describe("HeatmapLayer option validation", () => {
     })
 
     layer.destroy()
+  })
+
+  it("requires minZoom to be at or below maxZoom", () => {
+    expect(
+      () =>
+        new HeatmapLayer({
+          width: 100,
+          height: 100,
+          minZoom: 2,
+          maxZoom: 1,
+        }),
+    ).toThrow(/minZoom.*maxZoom/)
   })
 
   it("validates runtime numeric setters", () => {

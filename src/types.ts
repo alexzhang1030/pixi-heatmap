@@ -14,6 +14,16 @@ export interface HeatmapLayerOptions {
   /** Splat kernel radius in px (layer-local units). Default 25. */
   radius?: number
   /**
+   * Lower bound for the effective zoom used by kernel compensation and
+   * radius-derived aggregation. The viewport can continue scaling past it.
+   */
+  minZoom?: number
+  /**
+   * Upper bound for the effective zoom used by kernel compensation and
+   * radius-derived aggregation. The viewport can continue scaling past it.
+   */
+  maxZoom?: number
+  /**
    * Color stops mapped to normalized intensity 0..1.
    * Default: 0 'transparent' → 0.25 'blue' → 0.5 'cyan' → 0.75 'yellow' → 1 'red'.
    */
@@ -66,6 +76,8 @@ export interface ResolvedHeatmapLayerOptions {
   width: number
   height: number
   radius: number
+  minZoom: number | undefined
+  maxZoom: number | undefined
   gradient: HeatmapGradient
   maxIntensity: number | "auto"
   resolution: number | "adaptive"
@@ -113,10 +125,20 @@ export function resolveOptions(
     options.aggregationCellSize ?? Math.max(1, radius / 4)
   const decay = options.decay ?? 0
   const minOpacity = options.minOpacity ?? 0
+  const { minZoom, maxZoom } = options
 
   assertPositiveFinite("width", options.width)
   assertPositiveFinite("height", options.height)
   assertPositiveFinite("radius", radius)
+  if (minZoom !== undefined) {
+    assertPositiveFinite("minZoom", minZoom)
+  }
+  if (maxZoom !== undefined) {
+    assertPositiveFinite("maxZoom", maxZoom)
+  }
+  if (minZoom !== undefined && maxZoom !== undefined && minZoom > maxZoom) {
+    throw new RangeError("minZoom must be less than or equal to maxZoom")
+  }
   assertPositiveFinite("aggregationCellSize", aggregationCellSize)
   if (typeof maxIntensity === "number") {
     assertPositiveFinite("maxIntensity", maxIntensity)
@@ -131,6 +153,8 @@ export function resolveOptions(
     width: options.width,
     height: options.height,
     radius,
+    minZoom,
+    maxZoom,
     gradient: options.gradient ?? DEFAULT_GRADIENT,
     maxIntensity,
     resolution,

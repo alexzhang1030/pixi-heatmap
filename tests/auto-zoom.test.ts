@@ -47,6 +47,59 @@ function setWorldTransform(
 }
 
 describe("HeatmapLayer auto zoom (viewport tracking)", () => {
+  it("clamps the effective zoom and its default aggregation cell size", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      radius: 40,
+      minZoom: 0.5,
+      maxZoom: 2,
+    })
+
+    layer.setZoom(0.1)
+    expect(layer.zoom).toBe(0.5)
+    expect(layer.aggregationCellSize).toBeCloseTo(20, 8)
+
+    layer.setZoom(10)
+    expect(layer.zoom).toBe(2)
+    expect(layer.aggregationCellSize).toBeCloseTo(5, 8)
+
+    layer.destroy()
+  })
+
+  it("clamps viewport auto tracking to the configured zoom range", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      minZoom: 0.5,
+      maxZoom: 2,
+    })
+
+    setWorldTransform(layer, 0.1)
+    layer.update(stubRenderer)
+    expect(layer.zoom).toBe(0.5)
+
+    setWorldTransform(layer, 10)
+    layer.update(stubRenderer)
+    expect(layer.zoom).toBe(2)
+
+    layer.destroy()
+  })
+
+  it("applies zoom bounds to the initial effective radius", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      radius: 40,
+      minZoom: 2,
+    })
+
+    expect(layer.zoom).toBe(2)
+    expect(layer.aggregationCellSize).toBeCloseTo(5, 8)
+
+    layer.destroy()
+  })
+
   it("follows the worldTransform scale of its ancestors by default", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 

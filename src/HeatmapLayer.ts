@@ -189,6 +189,7 @@ export class HeatmapLayer extends Container {
     this._aggregationCellSizeFollowsRadius =
       options.aggregationCellSize === undefined
     this._options = resolveOptions(options)
+    this._zoom = this._clampZoom(1)
     this._aggregationBounds = {
       width: this._options.width,
       height: this._options.height,
@@ -253,6 +254,7 @@ export class HeatmapLayer extends Container {
     return this._maxIntensity
   }
 
+  /** Effective kernel-compensation zoom after minZoom/maxZoom clamping. */
   get zoom(): number {
     return this._zoom
   }
@@ -481,6 +483,7 @@ export class HeatmapLayer extends Container {
    * With `maxIntensity: "auto"` the normalization follows the radius change
    * too (throttled while the zoom is moving).
    * Calling setZoom() switches off that tracking and pins the zoom manually.
+   * Configured minZoom/maxZoom bounds apply to both tracked and pinned values.
    */
   setZoom(zoom: number): void {
     assertPositiveFinite("zoom", zoom)
@@ -494,9 +497,11 @@ export class HeatmapLayer extends Container {
   }
 
   private _setZoom(zoom: number): void {
-    if (zoom === this._zoom) return
+    const effectiveZoom = this._clampZoom(zoom)
 
-    this._zoom = zoom
+    if (effectiveZoom === this._zoom) return
+
+    this._zoom = effectiveZoom
     const aggregationCellChanged = this._syncRadius()
     const now = performance.now()
     const hasCachedSample = this._rescaleAutoMaxForRadius()
@@ -519,6 +524,19 @@ export class HeatmapLayer extends Container {
       this._deferZoomAggregation(now + AUTO_MAX_SETTLE_MS)
     }
     this._fullSplatNeeded = true
+  }
+
+  private _clampZoom(zoom: number): number {
+    let effectiveZoom = zoom
+
+    if (this._options.minZoom !== undefined) {
+      effectiveZoom = Math.max(this._options.minZoom, effectiveZoom)
+    }
+    if (this._options.maxZoom !== undefined) {
+      effectiveZoom = Math.min(this._options.maxZoom, effectiveZoom)
+    }
+
+    return effectiveZoom
   }
 
   /**

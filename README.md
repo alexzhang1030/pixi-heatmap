@@ -33,6 +33,8 @@ const heatmap = new HeatmapLayer({
   width: app.screen.width,
   height: app.screen.height,
   radius: 40,
+  minZoom: 0.5,
+  maxZoom: 16,
 });
 
 heatmap.setPoints([
@@ -84,6 +86,8 @@ heatmap.rotateTo(0);
 | --- | --- | --- | --- |
 | `width`, `height` | `number` | — | Layer size in pixels. **Required.** |
 | `radius` | `number` | `25` | Kernel radius in px. |
+| `minZoom` | `number` | unset | Lower bound for effective kernel compensation and radius-derived aggregation. |
+| `maxZoom` | `number` | unset | Upper bound for effective kernel compensation and radius-derived aggregation. |
 | `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
 | `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates cached CPU kernel peaks across radius, applies physical bounds, and eases large refined corrections on float targets through CPU-only estimation. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
@@ -101,6 +105,7 @@ heatmap.rotateTo(0);
 Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1).
 `setRaw` accepts allocation-light interleaved `(x, y, weight)` triples.
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
+`minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.
 
 ## TypeScript compatibility
 

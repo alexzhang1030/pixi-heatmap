@@ -65,6 +65,25 @@ describe("HeatmapLayer manual view transforms", () => {
     layer.destroy()
   })
 
+  it("keeps display scale independent from effective zoom bounds", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 80,
+      minZoom: 0.5,
+      maxZoom: 2,
+    })
+
+    layer.zoomTo(0.25)
+    expect(layer.scale.x).toBe(0.25)
+    expect(layer.zoom).toBe(0.5)
+
+    layer.zoomTo(4)
+    expect(layer.scale.x).toBe(4)
+    expect(layer.zoom).toBe(2)
+
+    layer.destroy()
+  })
+
   it("rotates around a parent-space anchor", () => {
     const layer = new HeatmapLayer({ width: 100, height: 80 })
     const anchor = { x: 90, y: 60 }
