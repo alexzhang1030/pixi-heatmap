@@ -99,6 +99,7 @@ async function measure(label, backend) {
     return {
       backend,
       renderer: app.renderer.constructor.name,
+      rendererType: app.renderer.type,
       stats,
       totalPixels: data.length / 4,
       coloredPixels: colored,
@@ -131,10 +132,12 @@ const results = [
 await browser.close()
 
 for (const result of results) {
+  const expectedRendererType = result.backend === "webgl" ? 1 : 2
+
   if (
     result.coloredPixels < 100 ||
     result.maxAlpha === 0 ||
-    !result.renderer.toLowerCase().includes(result.backend)
+    result.rendererType !== expectedRendererType
   ) {
     throw new Error(`pixel verification failed: ${JSON.stringify(result)}`)
   }

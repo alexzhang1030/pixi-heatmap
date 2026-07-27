@@ -138,6 +138,7 @@ node scripts/verify-heatmap.mjs   # headless-Chrome e2e: both backends, pixel re
 node scripts/verify-draw-calls.mjs # 500k direct path: one splat draw + one colorize draw
 node scripts/stress-heatmap.mjs   # playground static + trail-mode stress, saves screenshots
 pnpm docs:check-cursor             # homepage cursor alignment at DPR 2
+pnpm docs:check-zoom-bounds        # viewport scale stays independent from effective zoom bounds
 ```
 
 ## Credits

@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.0] - 2026-07-27
+
+### Added
+
+- `minZoom` and `maxZoom` bounds for effective kernel compensation and radius-derived aggregation.
+- Homepage cursor alignment regression coverage for bordered, DPR-scaled, and CSS-scaled canvases.
+- npm trusted publishing through the tagged GitHub Actions release workflow.
+
+### Fixed
+
+- Stable aggregation and auto-intensity calibration across viewport zoom, including cached round trips and bounded peak prediction.
+- Continuous color while zoom aggregation and adaptive-resolution replacements settle.
+- Homepage cursor mapping across canvas borders, CSS scaling, and synchronized resize.
+- Clean documentation builds now compile the workspace package before Nuxt resolves it.
+
 ## [0.1.0] - 2026-07-27
 
 ### Added

@@ -81,6 +81,8 @@ onMounted(async () => {
       const width = el.clientWidth
       const height = el.clientHeight
 
+      if (width === 0 || height === 0) return
+
       app.renderer.resize(width, height)
       heatmap.resize(width, height)
     })

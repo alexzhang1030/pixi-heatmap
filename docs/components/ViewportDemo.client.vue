@@ -253,13 +253,16 @@ async function rebuild() {
       points[offset + 2] = 1
     }
 
-    // Zero viewport-specific configuration: the layer tracks its
-    // worldTransform, so pan / rotate / zoom just work. radius is
-    // screen-constant (effective world radius = radius / zoom).
+    // Transform tracking stays automatic. Bounds cap kernel and aggregation
+    // compensation near the demo's visual zoom limits.
+    const heatmapMinZoom = fitScale
+    const heatmapMaxZoom = fitScale * 40
     const heatmap: HeatmapLayerLike = new HeatmapLayer({
       width: worldWidth,
       height: worldHeight,
       radius: 14,
+      minZoom: heatmapMinZoom,
+      maxZoom: heatmapMaxZoom,
       maxIntensity: 'auto',
       worker: worker.value,
     })
@@ -287,6 +290,10 @@ async function rebuild() {
       Viewport,
       HeatmapLayer,
       rotate: rotateMap,
+      zoomBounds: {
+        min: heatmapMinZoom,
+        max: heatmapMaxZoom,
+      },
     }
 
     viewportHandle = {

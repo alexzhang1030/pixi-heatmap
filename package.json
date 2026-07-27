@@ -1,6 +1,6 @@
 {
   "name": "pixi-heatmap",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Blended GPU heatmap layer for PixiJS v8 (WebGL + WebGPU)",
   "keywords": [
     "pixi.js",
@@ -49,7 +49,8 @@
     "prepublishOnly": "pnpm test && pnpm lint && pnpm typecheck && pnpm build",
     "docs:dev": "pnpm --filter pixi-heatmap-docs dev",
     "docs:build": "pnpm --filter pixi-heatmap-docs build",
-    "docs:check-cursor": "node scripts/check-hero-cursor.mjs"
+    "docs:check-cursor": "node scripts/check-hero-cursor.mjs",
+    "docs:check-zoom-bounds": "node scripts/check-zoom-bounds.mjs"
   },
   "peerDependencies": {
     "pixi.js": "^8.0.0"
