@@ -85,7 +85,7 @@ heatmap.rotateTo(0);
 | `width`, `height` | `number` | — | Layer size in pixels. **Required.** |
 | `radius` | `number` | `25` | Kernel radius in px. |
 | `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
-| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` = CPU kernel-weighted peak estimate (no GPU readback). |
+| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates cached CPU kernel peaks across radius, applies physical bounds, and eases large refined corrections on float targets through CPU-only estimation. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Grid-bin nearby points before splatting (visually lossless when bin ≪ radius). |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |

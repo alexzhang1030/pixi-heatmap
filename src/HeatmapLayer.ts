@@ -44,11 +44,22 @@ const FLOAT16_MIN_SUBNORMAL = 2 ** -24
 const UNORM8_HALF_STEP = 0.5 / 255
 const SYNC_RESULT_POOL_LIMIT = 4
 const SYNC_RESULT_MIN_POINTS = 1024
+const AUTO_MAX_SETTLE_MS = 150
+const AUTO_MAX_SAMPLE_LIMIT = 128
+const AUTO_MAX_CALIBRATION_RADIUS_RATIO = 4
+const AUTO_MAX_TRANSITION_MS = 120
+const AUTO_MAX_TRANSITION_RATIO = 2
+
+interface AutoMaxSample {
+  radius: number
+  value: number
+}
 
 interface PendingResult {
   data: Float32Array
   count: number
   append: boolean
+  preserveAutoMaxSamples: boolean
   /** store.count captured at submit time — the tail cursor this job covers. */
   end: number
   release: ReleaseFn | null
@@ -106,6 +117,24 @@ export class HeatmapLayer extends Container {
   private _resolutionScale = 1
   private _zoom = 1
   private _maxIntensity: number
+  private _autoMaxAnchorRadius: number
+  private _autoMaxAnchorValue: number
+  private _autoMaxFloor = 1
+  private _autoMaxCeiling = Number.POSITIVE_INFINITY
+  private readonly _autoMaxSamples: AutoMaxSample[] = []
+  private _autoMaxZoomPending = false
+  private _autoMaxZoomDueAt = 0
+  private _autoMaxTransitionStartValue = 0
+  private _autoMaxTransitionTargetValue = 0
+  private _autoMaxTransitionStartAt = 0
+  private _autoMaxTransitionEndAt = 0
+  private _aggregationZoomPending = false
+  private _aggregationZoomDueAt = 0
+  private _preserveAutoMaxOnNextFullAggregation = false
+  private _fullAggregationPending = false
+  private _autoMaxSource = new Float32Array(0)
+  private _autoMaxSourceCount = 0
+  private _autoMaxSourceComplete = false
   private _aggOut = new Float32Array(0)
   private readonly _syncResultPool: Float32Array[] = []
   private _decayFrame = 0
@@ -146,7 +175,6 @@ export class HeatmapLayer extends Container {
   private _lastAutoMaxEstimate = Number.NEGATIVE_INFINITY
   private _autoMaxPending = false
   private _autoMaxDueAt = 0
-  private _lastZoomChangeAt = 0
   private _rendering = false
   private _lastFrameTime = -1
   private _attachedRenderer: Renderer | null = null
@@ -201,6 +229,8 @@ export class HeatmapLayer extends Container {
     }
 
     this._syncRadius()
+    this._autoMaxAnchorRadius = this._intensity.radius
+    this._autoMaxAnchorValue = this._maxIntensity
     this._prerenderListener = {
       prerender: () => {
         if (this._rendering || !this._attachedRenderer || this.destroyed) return
@@ -273,6 +303,8 @@ export class HeatmapLayer extends Container {
         : this._decayFrame
 
     this._store.addPoint(point, bornFrame)
+    this._clearAutoMaxSamples()
+    this._autoMaxSourceComplete = false
     this._syncColorizeVisibility()
   }
 
@@ -288,7 +320,10 @@ export class HeatmapLayer extends Container {
     this._incrementalMax = -1
     this._fullSplatNeeded = true
     this._colorize.mesh.renderable = false
-    if (this._options.maxIntensity === "auto") this._applyMaxIntensity(1)
+    if (this._options.maxIntensity === "auto") {
+      this._autoMaxCeiling = 1
+      this._setAutoMaxAnchor(1)
+    }
   }
 
   private _syncColorizeVisibility(): void {
@@ -304,6 +339,14 @@ export class HeatmapLayer extends Container {
   private _resetAggregationSync(): void {
     this._epoch++
     this._releasePending()
+    this._clearAutoMaxSource()
+    this._clearAutoMaxSamples()
+    this._autoMaxPending = false
+    this._autoMaxDueAt = 0
+    this._aggregationZoomPending = false
+    this._aggregationZoomDueAt = 0
+    this._preserveAutoMaxOnNextFullAggregation = false
+    this._fullAggregationPending = false
     this._aggTailStart = 0
     this._appendsSinceSync = false
   }
@@ -453,52 +496,72 @@ export class HeatmapLayer extends Container {
   private _setZoom(zoom: number): void {
     if (zoom === this._zoom) return
 
-    const previousRadius = this._intensity.radius
-
     this._zoom = zoom
-    this._syncRadius()
-    this._lastZoomChangeAt = performance.now()
-    this._rescaleAutoMaxForRadius(previousRadius)
-    // The world-unit kernel radius just changed, so an "auto" max estimated
-    // for the old radius no longer matches the field — re-estimate. During
-    // a zoom stream this is throttled; a trailing run lands once the zoom
-    // settles (see _render).
-    this._updateAutoMaxThrottled(150)
+    const aggregationCellChanged = this._syncRadius()
+    const now = performance.now()
+    const hasCachedSample = this._rescaleAutoMaxForRadius()
+
+    if (this._options.maxIntensity === "auto") {
+      if (hasCachedSample) {
+        this._autoMaxZoomPending = false
+        this._autoMaxZoomDueAt = 0
+      } else {
+        this._autoMaxZoomPending = true
+        this._autoMaxZoomDueAt = now + AUTO_MAX_SETTLE_MS
+      }
+    }
+    if (
+      aggregationCellChanged &&
+      this._options.aggregation &&
+      this._store.count > 0 &&
+      !this._store.dirty
+    ) {
+      this._deferZoomAggregation(now + AUTO_MAX_SETTLE_MS)
+    }
     this._fullSplatNeeded = true
   }
 
   /**
    * The auto max comes from the hottest kernel-weighted neighborhood, and
-   * that peak scales ~ r² when the kernel radius changes (dense data —
-   * exactly the cells that produce the max). Rescale the current max the
-   * moment the radius changes: a uniform update in the float format, and
-   * free in rgba8unorm (the zoom re-splat happens anyway). Without this the
-   * max only catches up in 250 ms throttle steps and the whole field pulses
-   * bright/dim during a zoom stream. The throttled and trailing full
-   * estimates converge the approximation.
+   * its growth rate reflects the dataset's spatial dimension. Each data
+   * refresh seeds exact samples at the current radius and 4x that radius.
+   * Unseen radii use bounded log-log interpolation or extrapolation, followed
+   * by a debounced refined sample. Cached radii restore their exact domain
+   * immediately. The strongest splat and total positive weight form physical
+   * lower and upper bounds.
    */
-  private _rescaleAutoMaxForRadius(previousRadius: number): void {
-    if (this._options.maxIntensity !== "auto") return
+  private _rescaleAutoMaxForRadius(): boolean {
+    if (this._options.maxIntensity !== "auto") return false
 
     const radius = this._intensity.radius
+    const sample = this._findAutoMaxSample(radius)
 
-    if (previousRadius <= 0 || radius === previousRadius) return
+    if (sample) {
+      this._applyMaxIntensity(sample.value)
 
-    this._applyMaxIntensity(
-      (this._maxIntensity * radius * radius) /
-        (previousRadius * previousRadius),
-    )
+      return true
+    }
+
+    if (this._autoMaxAnchorRadius <= 0) return false
+
+    this._applyMaxIntensity(this._predictAutoMax(radius))
+
+    return false
   }
 
   /**
-   * Follows the worldTransform scale (column length — rotation-invariant,
-   * so viewport rotation never disturbs it). Runs every update; a >0.1%
-   * relative change triggers a zoom re-splat.
+   * Follows the current global scale (column length — rotation-invariant, so
+   * viewport rotation never disturbs it). `getGlobalTransform` resolves a
+   * parent transform changed immediately before the renderer's prerender
+   * runner; `worldTransform` still contains the previous frame at that point.
+   * Runs every update; a >0.1% relative change triggers a zoom re-splat.
    */
   private _trackWorldZoom(): void {
     if (!this._autoZoom) return
 
-    const t = this.worldTransform
+    const t = this.parent
+      ? this.getGlobalTransform(this._viewTransform)
+      : this.worldTransform
     const scale = Math.sqrt(t.a * t.a + t.b * t.b)
 
     if (scale > 0 && Math.abs(scale - this._zoom) / this._zoom > 0.001) {
@@ -510,20 +573,16 @@ export class HeatmapLayer extends Container {
     assertPositiveFinite("radius", radius)
     if (radius === this._options.radius) return
 
-    const previousRadius = this._intensity.radius
-
     this._options.radius = radius
-    if (this._aggregationCellSizeFollowsRadius) {
-      this._options.aggregationCellSize = Math.max(1, radius / 4)
-    }
     this._syncRadius()
-    this._lastZoomChangeAt = performance.now()
-    this._rescaleAutoMaxForRadius(previousRadius)
+    const now = performance.now()
+
+    this._rescaleAutoMaxForRadius()
     if (this._options.aggregation && this._store.count > 0) {
       this._resetAggregationSync()
       this._appendsSinceSync = true
     } else {
-      this._updateAutoMaxThrottled(150)
+      this._deferAutoMaxUntil(now + AUTO_MAX_SETTLE_MS)
     }
     this._fullSplatNeeded = true
   }
@@ -540,6 +599,8 @@ export class HeatmapLayer extends Container {
   }
 
   setMaxIntensity(maxIntensity: number | "auto"): void {
+    const wasAuto = this._options.maxIntensity === "auto"
+
     if (typeof maxIntensity === "number") {
       assertPositiveFinite("maxIntensity", maxIntensity)
     }
@@ -549,12 +610,18 @@ export class HeatmapLayer extends Container {
       this._applyMaxIntensity(maxIntensity)
       this._autoMaxPending = false
       this._autoMaxDueAt = 0
-    } else if (this._options.aggregation && this._store.count > 0) {
-      this._resetAggregationSync()
-      this._appendsSinceSync = true
-      this._fullSplatNeeded = true
+      this._clearAutoMaxSource()
+      this._clearAutoMaxSamples()
     } else {
-      this._updateAutoMax()
+      if (!wasAuto) this._setAutoMaxAnchor(this._maxIntensity)
+
+      if (this._options.aggregation && this._store.count > 0) {
+        this._resetAggregationSync()
+        this._appendsSinceSync = true
+        this._fullSplatNeeded = true
+      } else {
+        this._updateAutoMax()
+      }
     }
   }
 
@@ -610,6 +677,7 @@ export class HeatmapLayer extends Container {
       this._resourcesDestroyed = true
       this.detach()
       this._releasePending()
+      this._clearAutoMaxSource(true)
       this._syncResultPool.length = 0
       this._aggregator?.dispose()
       this._aggregator = null
@@ -641,9 +709,22 @@ export class HeatmapLayer extends Container {
       const scale = this._adaptive.update(frameMs)
 
       if (scale !== this._resolutionScale) {
-        this._resolutionScale = scale
-        this._resizeTargets()
-        this._fullSplatNeeded = true
+        const aggregationReplacementPending =
+          this._options.aggregation &&
+          (this._aggregationZoomPending ||
+            this._fullAggregationPending ||
+            this._appendsSinceSync)
+
+        if (aggregationReplacementPending) {
+          // A resize binds a fresh, empty RT to the colorize mesh. Keep the
+          // populated target live until the replacement aggregation has
+          // landed and splatted, then switch resolution atomically.
+          this._fullSplatNeeded = true
+        } else {
+          this._resolutionScale = scale
+          this._resizeTargets()
+          this._fullSplatNeeded = true
+        }
       }
     }
 
@@ -706,20 +787,20 @@ export class HeatmapLayer extends Container {
       this._rebuildDecaySnapshot()
     }
 
-    // Trailing auto-max estimate: during a zoom stream the throttle in
-    // _setZoom defers re-estimation; once the zoom has settled for a beat,
-    // run it before a pending full splat can end this frame early. In the
-    // float format this only updates the colorize pass's max uniform; in
-    // rgba8unorm
-    // it keeps the replacement splat on the same frame.
+    // Run a pending data/radius estimate before a full splat can end this
+    // frame early. In the float format this updates the max uniform; in
+    // rgba8unorm it keeps the replacement splat on the same frame.
     const now = performance.now()
 
-    if (
-      this._autoMaxPending &&
-      now >= this._autoMaxDueAt &&
-      now - this._lastZoomChangeAt > 150
-    ) {
+    this._advanceAutoMaxTransition(now)
+    if (this._autoMaxPending && now >= this._autoMaxDueAt) {
       this._updateAutoMax()
+    }
+    if (this._aggregationZoomPending && now >= this._aggregationZoomDueAt) {
+      this._updateZoomAggregation()
+    }
+    if (this._autoMaxZoomPending && now >= this._autoMaxZoomDueAt) {
+      this._updateZoomAutoMax()
     }
 
     // Full re-splat: draws the master chunk buffers and replaces the whole
@@ -729,13 +810,18 @@ export class HeatmapLayer extends Container {
     if (this._fullSplatNeeded) {
       if (
         this._options.aggregation &&
-        this._appendsSinceSync &&
+        (this._appendsSinceSync || this._fullAggregationPending) &&
         this._store.count > 0
       ) {
-        // Master chunk buffers no longer match the store (appends went
-        // straight onto the field) — re-aggregate everything first; the
-        // splat happens when the result lands.
-        this._submitAggregation(0, false)
+        // Keep the current RT visible while a replacement aggregation is in
+        // flight. Appended master buffers need one full aggregation first;
+        // its splat replaces the RT only after the result lands.
+        if (this._appendsSinceSync) {
+          const preserveAutoMaxSamples =
+            this._preserveAutoMaxOnNextFullAggregation
+
+          this._submitAggregation(0, false, preserveAutoMaxSamples)
+        }
       } else {
         this._fullSplatNeeded = false
         this._incrementalMin = -1
@@ -854,6 +940,7 @@ export class HeatmapLayer extends Container {
       data: this._aggOut,
       count: outCount,
       append: true,
+      preserveAutoMaxSamples: false,
       end: this._store.count,
       release: null,
     })
@@ -891,6 +978,9 @@ export class HeatmapLayer extends Container {
         this._aggregationBounds,
       )
       data = this._aggOut
+      if (this._options.maxIntensity === "auto") {
+        this._replaceAutoMaxSource(data, count)
+      }
     }
 
     this._intensity.write(data, count, 0, count - 1)
@@ -943,12 +1033,19 @@ export class HeatmapLayer extends Container {
     return this._rtBack
   }
 
-  private _submitAggregation(start: number, append: boolean): void {
+  private _submitAggregation(
+    start: number,
+    append: boolean,
+    preserveAutoMaxSamples = false,
+  ): void {
+    if (!append && this._fullAggregationPending) return
+
     const { aggregationCellSize } = this._options
 
     // Nothing new to aggregate (also guards a cursor left stale by paths
     // that bypassed _resetAggregationSync).
     if (this._store.count - start <= 0) return
+    if (!append) this._fullAggregationPending = true
 
     if (
       !this._aggregator &&
@@ -998,6 +1095,7 @@ export class HeatmapLayer extends Container {
           return
         }
 
+        if (!append) this._fullAggregationPending = false
         // Advance coverage at landing time: the next job to send starts
         // here, so it neither loses nor re-aggregates this tail.
         this._aggTailStart = Math.max(this._aggTailStart, end)
@@ -1005,6 +1103,7 @@ export class HeatmapLayer extends Container {
           data: out,
           count: outCount,
           append,
+          preserveAutoMaxSamples,
           end,
           release: () => this._aggregator?.release(out.buffer as ArrayBuffer),
         })
@@ -1038,6 +1137,7 @@ export class HeatmapLayer extends Container {
       data: resultData,
       count: outCount,
       append,
+      preserveAutoMaxSamples,
       end,
       release: () => this._releaseSyncResult(resultData),
     })
@@ -1108,11 +1208,15 @@ export class HeatmapLayer extends Container {
         // next full-splat trigger re-aggregates the whole store instead.
         this._pendingSplats.push(result)
         this._appendsSinceSync = true
+        this._clearAutoMaxSamples()
 
         // With decay the field is transient: freeze the domain to avoid
         // pumping the colors of the whole field on every batch. Otherwise
         // re-estimate over the full store, throttled off the hot path.
         if (this._options.decay === 0) {
+          if (this._options.maxIntensity === "auto") {
+            this._appendAutoMaxSource(result.data, result.count)
+          }
           this._updateAutoMaxThrottled()
         }
 
@@ -1132,11 +1236,24 @@ export class HeatmapLayer extends Container {
         Math.max(0, result.count - 1),
       )
       this._appendsSinceSync = false
+      this._fullAggregationPending = false
+      this._aggregationZoomPending = false
+      this._aggregationZoomDueAt = 0
+      this._preserveAutoMaxOnNextFullAggregation = false
       // Normalize against what is actually splatted: aggregation
       // concentrates cell weights at centroids, so the aggregated peak sits
-      // above the raw one. Must run before release() returns the worker
-      // buffer to the pool.
-      this._updateAutoMax(result.data, result.count)
+      // above the raw one. A reusable copy stays available as the complete
+      // zoom-normalization source after this result returns to its pool.
+      if (this._options.maxIntensity === "auto") {
+        this._replaceAutoMaxSource(result.data, result.count)
+        if (result.preserveAutoMaxSamples) {
+          this._updateZoomAutoMax()
+        } else {
+          this._updateAutoMax(result.data, result.count)
+        }
+      } else {
+        this._clearAutoMaxSource()
+      }
       result.release?.()
       this._fullSplatNeeded = true
     }
@@ -1155,6 +1272,101 @@ export class HeatmapLayer extends Container {
       this._appendsSinceSync = true
       this._fullSplatNeeded = true
     }
+  }
+
+  private _replaceAutoMaxSource(data: Float32Array, count: number): void {
+    const required = count * 3
+
+    if (
+      this._autoMaxSource.length < required ||
+      this._autoMaxSource.length >
+        Math.max(required * 4, SYNC_RESULT_MIN_POINTS * 3)
+    ) {
+      let capacity = SYNC_RESULT_MIN_POINTS
+
+      while (capacity < count) capacity *= 2
+      this._autoMaxSource = new Float32Array(capacity * 3)
+    }
+
+    this._autoMaxSource.set(data.subarray(0, required), 0)
+    this._autoMaxSourceCount = count
+    this._autoMaxSourceComplete = true
+  }
+
+  private _appendAutoMaxSource(data: Float32Array, count: number): void {
+    const previousCount = this._autoMaxSourceCount
+    const totalCount = previousCount + count
+    const required = totalCount * 3
+
+    if (this._autoMaxSource.length < required) {
+      let capacity = SYNC_RESULT_MIN_POINTS
+
+      while (capacity < totalCount) capacity *= 2
+      const source = new Float32Array(capacity * 3)
+
+      source.set(this._autoMaxSource.subarray(0, previousCount * 3), 0)
+      this._autoMaxSource = source
+    }
+
+    this._autoMaxSource.set(data.subarray(0, count * 3), previousCount * 3)
+    this._autoMaxSourceCount = totalCount
+    this._autoMaxSourceComplete = true
+  }
+
+  private _clearAutoMaxSource(releaseCapacity = false): void {
+    if (releaseCapacity) this._autoMaxSource = new Float32Array(0)
+    this._autoMaxSourceCount = 0
+    this._autoMaxSourceComplete = false
+  }
+
+  private _getAutoMaxSource(): {
+    data: Float32Array
+    count: number
+  } | null {
+    if (!this._options.aggregation) {
+      return {
+        data: this._store.data,
+        count: this._store.count,
+      }
+    }
+
+    if (this._autoMaxSourceComplete) {
+      return {
+        data: this._autoMaxSource,
+        count: this._autoMaxSourceCount,
+      }
+    }
+
+    return null
+  }
+
+  private _deferAutoMaxUntil(dueAt: number): void {
+    if (this._options.maxIntensity !== "auto") return
+
+    this._autoMaxPending = true
+    this._autoMaxDueAt = Math.max(this._autoMaxDueAt, dueAt)
+  }
+
+  private _deferZoomAggregation(dueAt: number): void {
+    this._epoch++
+    this._releasePending()
+    this._fullAggregationPending = false
+    this._aggregationZoomPending = true
+    this._aggregationZoomDueAt = dueAt
+  }
+
+  private _updateZoomAggregation(): void {
+    this._aggregationZoomPending = false
+    this._aggregationZoomDueAt = 0
+    if (!this._options.aggregation || this._store.count === 0) return
+
+    this._epoch++
+    this._releasePending()
+    this._fullAggregationPending = false
+    this._aggTailStart = 0
+    this._appendsSinceSync = true
+    this._preserveAutoMaxOnNextFullAggregation = true
+    this._fullSplatNeeded = true
   }
 
   private _updateAutoMaxThrottled(interval: number = 250): void {
@@ -1183,27 +1395,266 @@ export class HeatmapLayer extends Container {
     }
   }
 
-  private _updateAutoMax(
-    data: Float32Array = this._store.data,
-    count: number = this._store.count,
-  ): void {
+  private _updateAutoMax(data?: Float32Array, count?: number): void {
     if (this._options.maxIntensity !== "auto") return
+
+    const source =
+      data && count !== undefined ? { data, count } : this._getAutoMaxSource()
+
+    if (!source) {
+      this._autoMaxPending = false
+      this._autoMaxDueAt = 0
+
+      return
+    }
 
     this._lastAutoMaxEstimate = performance.now()
     this._autoMaxPending = false
     this._autoMaxDueAt = 0
-    this._applyMaxIntensity(
-      estimateMaxIntensity(
-        data,
-        count,
-        this._intensity.radius,
-        this._scratch,
-        this._aggregationBounds,
+    const floor = this._updateAutoMaxBounds(source.data, source.count)
+    const estimate = estimateMaxIntensity(
+      source.data,
+      source.count,
+      this._intensity.radius,
+      this._scratch,
+      this._aggregationBounds,
+    )
+
+    this._setAutoMaxAnchor(estimate, floor)
+    this._cacheAutoMaxCalibration(source.data, source.count)
+  }
+
+  private _updateZoomAutoMax(): void {
+    this._autoMaxZoomPending = false
+    this._autoMaxZoomDueAt = 0
+    if (this._options.maxIntensity !== "auto") return
+
+    const source = this._getAutoMaxSource()
+
+    if (!source) return
+
+    this._lastAutoMaxEstimate = performance.now()
+    const floor = this._updateAutoMaxBounds(source.data, source.count)
+    const estimate = estimateMaxIntensity(
+      source.data,
+      source.count,
+      this._intensity.radius,
+      this._scratch,
+      this._aggregationBounds,
+    )
+    const value = Math.max(floor, estimate)
+
+    this._autoMaxFloor = Math.max(1e-6, floor)
+    this._cacheAutoMaxSample(this._intensity.radius, value)
+    this._transitionMaxIntensity(value)
+  }
+
+  private _updateAutoMaxBounds(data: Float32Array, count: number): number {
+    let floor = 1
+    let ceiling = 0
+
+    for (let offset = 2; offset < count * 3; offset += 3) {
+      const value = data[offset]!
+
+      if (value > floor) floor = value
+      if (value > 0) ceiling += value
+    }
+
+    this._autoMaxCeiling = Math.max(floor, ceiling)
+
+    return floor
+  }
+
+  private _setAutoMaxAnchor(value: number, floor: number = 1): void {
+    this._clearAutoMaxSamples(true)
+    this._autoMaxAnchorRadius = this._intensity.radius
+    this._autoMaxFloor = Math.max(1e-6, floor)
+    this._autoMaxAnchorValue = Math.max(this._autoMaxFloor, value)
+    this._cacheAutoMaxSample(
+      this._autoMaxAnchorRadius,
+      this._autoMaxAnchorValue,
+    )
+    this._applyMaxIntensity(this._autoMaxAnchorValue)
+  }
+
+  private _findAutoMaxSample(radius: number): AutoMaxSample | null {
+    for (let index = this._autoMaxSamples.length - 1; index >= 0; index--) {
+      const sample = this._autoMaxSamples[index]!
+      const relativeDifference =
+        Math.abs(sample.radius - radius) / Math.max(sample.radius, radius)
+
+      if (relativeDifference <= 0.001) return sample
+    }
+
+    return null
+  }
+
+  private _predictAutoMax(radius: number): number {
+    let lower: AutoMaxSample | null = null
+    let lowerNeighbor: AutoMaxSample | null = null
+    let upper: AutoMaxSample | null = null
+    let upperNeighbor: AutoMaxSample | null = null
+
+    for (const sample of this._autoMaxSamples) {
+      if (sample.radius < radius) {
+        if (!lower || sample.radius > lower.radius) {
+          lowerNeighbor = lower
+          lower = sample
+        } else if (!lowerNeighbor || sample.radius > lowerNeighbor.radius) {
+          lowerNeighbor = sample
+        }
+      } else if (sample.radius > radius) {
+        if (!upper || sample.radius < upper.radius) {
+          upperNeighbor = upper
+          upper = sample
+        } else if (!upperNeighbor || sample.radius < upperNeighbor.radius) {
+          upperNeighbor = sample
+        }
+      }
+    }
+
+    let start: AutoMaxSample | null
+    let end: AutoMaxSample | null
+
+    if (lower && upper) {
+      start = lower
+      end = upper
+    } else if (lower) {
+      start = lowerNeighbor
+      end = lower
+    } else {
+      start = upper
+      end = upperNeighbor
+    }
+
+    if (!start || !end || end.radius <= start.radius) {
+      return Math.min(
+        this._autoMaxCeiling,
+        Math.max(
+          this._autoMaxFloor,
+          (this._autoMaxAnchorValue * radius * radius) /
+            (this._autoMaxAnchorRadius * this._autoMaxAnchorRadius),
+        ),
+      )
+    }
+
+    const exponent = Math.min(
+      2,
+      Math.max(
+        0,
+        Math.log(end.value / start.value) / Math.log(end.radius / start.radius),
+      ),
+    )
+
+    return Math.min(
+      this._autoMaxCeiling,
+      Math.max(
+        this._autoMaxFloor,
+        start.value * (radius / start.radius) ** exponent,
       ),
     )
   }
 
+  private _cacheAutoMaxSample(radius: number, value: number): void {
+    const sample = this._findAutoMaxSample(radius)
+
+    if (sample) {
+      sample.radius = radius
+      sample.value = Math.max(this._autoMaxFloor, value)
+
+      return
+    }
+
+    this._autoMaxSamples.push({
+      radius,
+      value: Math.max(this._autoMaxFloor, value),
+    })
+    if (this._autoMaxSamples.length > AUTO_MAX_SAMPLE_LIMIT) {
+      this._autoMaxSamples.shift()
+    }
+  }
+
+  private _cacheAutoMaxCalibration(data: Float32Array, count: number): void {
+    const radius = this._autoMaxAnchorRadius * AUTO_MAX_CALIBRATION_RADIUS_RATIO
+    const value = Math.max(
+      this._autoMaxFloor,
+      estimateMaxIntensity(
+        data,
+        count,
+        radius,
+        this._scratch,
+        this._aggregationBounds,
+      ),
+    )
+
+    this._cacheAutoMaxSample(radius, value)
+  }
+
+  private _clearAutoMaxSamples(preserveCeiling = false): void {
+    this._autoMaxSamples.length = 0
+    this._autoMaxZoomPending = false
+    this._autoMaxZoomDueAt = 0
+    if (!preserveCeiling) {
+      this._autoMaxCeiling = Number.POSITIVE_INFINITY
+    }
+    this._cancelAutoMaxTransition()
+  }
+
+  private _transitionMaxIntensity(value: number): void {
+    const target = Math.max(1e-6, value)
+    const ratio =
+      Math.max(this._maxIntensity, target) /
+      Math.min(this._maxIntensity, target)
+
+    if (this._format === "rgba8unorm" || ratio < AUTO_MAX_TRANSITION_RATIO) {
+      this._applyMaxIntensity(target)
+
+      return
+    }
+
+    const now = performance.now()
+
+    this._autoMaxTransitionStartValue = this._maxIntensity
+    this._autoMaxTransitionTargetValue = target
+    this._autoMaxTransitionStartAt = now
+    this._autoMaxTransitionEndAt = now + AUTO_MAX_TRANSITION_MS
+  }
+
+  private _advanceAutoMaxTransition(now: number): void {
+    if (this._autoMaxTransitionEndAt === 0) return
+
+    if (now >= this._autoMaxTransitionEndAt) {
+      const target = this._autoMaxTransitionTargetValue
+
+      this._cancelAutoMaxTransition()
+      this._writeMaxIntensity(target)
+
+      return
+    }
+
+    const progress =
+      (now - this._autoMaxTransitionStartAt) /
+      (this._autoMaxTransitionEndAt - this._autoMaxTransitionStartAt)
+    const eased = progress * progress * (3 - 2 * progress)
+    const startLog = Math.log(this._autoMaxTransitionStartValue)
+    const targetLog = Math.log(this._autoMaxTransitionTargetValue)
+
+    this._writeMaxIntensity(Math.exp(startLog + (targetLog - startLog) * eased))
+  }
+
+  private _cancelAutoMaxTransition(): void {
+    this._autoMaxTransitionStartValue = 0
+    this._autoMaxTransitionTargetValue = 0
+    this._autoMaxTransitionStartAt = 0
+    this._autoMaxTransitionEndAt = 0
+  }
+
   private _applyMaxIntensity(value: number): void {
+    this._cancelAutoMaxTransition()
+    this._writeMaxIntensity(value)
+  }
+
+  private _writeMaxIntensity(value: number): void {
     this._maxIntensity = Math.max(1e-6, value)
 
     if (this._format === "rgba8unorm") {
@@ -1217,8 +1668,18 @@ export class HeatmapLayer extends Container {
     }
   }
 
-  private _syncRadius(): void {
+  private _syncRadius(): boolean {
+    const previousCellSize = this._options.aggregationCellSize
+
     this._intensity.radius = this._options.radius / this._zoom
+    if (this._aggregationCellSizeFollowsRadius) {
+      this._options.aggregationCellSize = Math.max(
+        1e-6,
+        this._intensity.radius / 4,
+      )
+    }
+
+    return this._options.aggregationCellSize !== previousCellSize
   }
 
   private _rebuildLut(): void {

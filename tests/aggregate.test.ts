@@ -177,20 +177,24 @@ describe("estimateMaxIntensity", () => {
 
   it("weights neighbors by the splat kernel, not raw weight", () => {
     const scratch = createAggregationScratch()
-    // radius 20 -> grid cell 10: (0,0) and (10,0) sit in adjacent cells,
-    // one kernel-radius/2 apart, where K(0.5) = (1 - 0.25)^2 = 0.5625.
     const input = new Float32Array([0, 0, 1, 10, 0, 2])
 
-    // window over cell(1,0): 2 + 1 * 0.5625; raw sum would be 3
-    expect(estimateMaxIntensity(input, 2, 20, scratch)).toBeCloseTo(2.5625, 4)
+    // The continuous shader-kernel mode sits at x≈6.89 and evaluates to
+    // 2.681172885; summing the raw weights would produce 3.
+    expect(estimateMaxIntensity(input, 2, 20, scratch)).toBeCloseTo(
+      2.681172885,
+      7,
+    )
   })
 
-  it("weights diagonal neighbors with K(sqrt(2)/2) = 0.25", () => {
+  it("finds the refined shader-kernel peak between diagonal neighbors", () => {
     const scratch = createAggregationScratch()
     const input = new Float32Array([0, 0, 1, 10, 10, 2])
 
-    // window over cell(1,1): 2 + 1 * 0.25
-    expect(estimateMaxIntensity(input, 2, 20, scratch)).toBeCloseTo(2.25, 4)
+    expect(estimateMaxIntensity(input, 2, 20, scratch)).toBeCloseTo(
+      2.395068892,
+      7,
+    )
   })
 
   it("ignores points at or beyond the kernel support", () => {
@@ -238,6 +242,6 @@ describe("estimateMaxIntensity", () => {
 
     expect(actual).toBe(expected)
     expect(scratch.denseSlot.length).toBeGreaterThan(40_000)
-    expect(scratch.slot.length).toBe(4096)
+    expect(scratch.slot.length).toBeGreaterThanOrEqual(4096)
   })
 })

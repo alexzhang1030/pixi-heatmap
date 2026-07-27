@@ -12,6 +12,11 @@ export interface AggregationScratch {
   stamp: Int32Array
   denseSlot: Int32Array
   denseSum: Float32Array
+  estimateData: Float32Array
+  pointNext: Int32Array
+  candidateIndex: Int32Array
+  candidateValue: Float64Array
+  mode: Float64Array
   generation: number
 }
 
@@ -54,6 +59,11 @@ export function createAggregationScratch(tableSize = 4096): AggregationScratch {
     stamp: new Int32Array(size),
     denseSlot: new Int32Array(denseBuffer),
     denseSum: new Float32Array(denseBuffer),
+    estimateData: new Float32Array(0),
+    pointNext: new Int32Array(0),
+    candidateIndex: new Int32Array(8),
+    candidateValue: new Float64Array(8),
+    mode: new Float64Array(4),
     generation: 0,
   }
 }
@@ -312,30 +322,10 @@ function finalizeCentroids(out: Float32Array, outCount: number): void {
   }
 }
 
-/**
- * Kernel taps for estimateMaxIntensity: the splat kernel
- * K(t) = max(0, 1 - t^2)^2 (t in units of kernel radius) sampled at the
- * center-to-center distances of a 9x9 window over a grid with cell =
- * radius/4, laid out as (dx + 4) * 9 + (dy + 4). The grid matches the
- * default aggregation cell, keeping the estimate consistent for both the
- * aggregated and the raw splat path.
- */
-const ESTIMATE_WINDOW = 4
-const ESTIMATE_TAPS = (() => {
-  const size = ESTIMATE_WINDOW * 2 + 1
-  const taps = new Float32Array(size * size)
-
-  for (let dx = -ESTIMATE_WINDOW; dx <= ESTIMATE_WINDOW; dx++) {
-    for (let dy = -ESTIMATE_WINDOW; dy <= ESTIMATE_WINDOW; dy++) {
-      const t = Math.hypot(dx, dy) / ESTIMATE_WINDOW
-      const k = t >= 1 ? 0 : (1 - t * t) ** 2
-
-      taps[(dx + ESTIMATE_WINDOW) * size + (dy + ESTIMATE_WINDOW)] = k
-    }
-  }
-
-  return taps
-})()
+const ESTIMATE_CELL_DIVISOR = 4
+const ESTIMATE_CANDIDATE_LIMIT = 8
+const ESTIMATE_MODE_ITERATIONS = 6
+const ESTIMATE_MODE_EPSILON_SQUARED = 1e-8
 
 /**
  * CPU-side estimate of the peak splat density, consistent with what the GPU
@@ -345,10 +335,12 @@ const ESTIMATE_TAPS = (() => {
  * ~3-4x, which normalizes everything but the hottest cell cores below the
  * LUT's alpha threshold and renders a mosaic of grid cells).
  *
- * Points are rasterized into a spatial hash with cell = radius/4, then the
- * peak is the max over occupied cells of the 9x9 kernel-weighted window sum
- * (the kernel's support is exactly 4 cells in every direction). Used by
- * maxIntensity 'auto' so no GPU readback is ever needed.
+ * Points first merge into weighted centroids at radius/4 to bound the work.
+ * A radius-sized spatial hash then evaluates the shader kernel from the real
+ * centroid coordinates. The strongest candidates receive a compact
+ * mean-shift refinement, which recovers peaks between splat centers while
+ * keeping the estimator translation-invariant and allocation-free after its
+ * scratch buffers have grown.
  */
 export function estimateMaxIntensity(
   data: Float32Array,
@@ -359,114 +351,56 @@ export function estimateMaxIntensity(
 ): number {
   if (count === 0) return 1
 
-  const cellSize = Math.max(1e-6, radius) / ESTIMATE_WINDOW
-  const layout = getDenseLayout(bounds, cellSize, count)
+  const safeRadius = Math.max(1e-6, radius)
 
-  if (layout) {
-    const denseMax = estimateMaxIntensityDense(
-      data,
-      count,
-      cellSize,
-      scratch,
-      layout,
-    )
+  ensureEstimateCapacity(scratch, count)
+  const estimateCount = aggregatePoints(
+    data,
+    count,
+    safeRadius / ESTIMATE_CELL_DIVISOR,
+    scratch.estimateData,
+    scratch,
+    bounds,
+  )
 
-    if (denseMax !== null) return denseMax
-  }
-
-  return estimateMaxIntensityHash(data, count, radius, scratch)
+  return estimateCentroidPeak(
+    scratch.estimateData,
+    estimateCount,
+    safeRadius,
+    scratch,
+  )
 }
 
-function estimateMaxIntensityDense(
-  data: Float32Array,
-  count: number,
-  cellSize: number,
+function ensureEstimateCapacity(
   scratch: AggregationScratch,
-  layout: DenseLayout,
-): number | null {
-  ensureDenseCapacity(scratch, layout.cells)
-
-  const grid = scratch.denseSum
-
-  grid.fill(0, 0, layout.cells)
-
-  const invCell = 1 / cellSize
-
-  for (let i = 0; i < count; i++) {
-    const offset = i * 3
-    const gridX = Math.floor(data[offset]! * invCell) - layout.minCellX
-    const gridY = Math.floor(data[offset + 1]! * invCell) - layout.minCellY
-
-    if (
-      gridX < 0 ||
-      gridX >= layout.columns ||
-      gridY < 0 ||
-      gridY >= layout.rows
-    ) {
-      return null
-    }
-
-    const index = gridY * layout.columns + gridX
-
-    grid[index] = grid[index]! + data[offset + 2]!
+  count: number,
+): void {
+  if (scratch.estimateData.length < count * 3) {
+    scratch.estimateData = new Float32Array(nextPowerOfTwo(count) * 3)
   }
-
-  const tapSize = ESTIMATE_WINDOW * 2 + 1
-  let max = 0
-
-  for (let gridY = 0; gridY < layout.rows; gridY++) {
-    for (let gridX = 0; gridX < layout.columns; gridX++) {
-      if (grid[gridY * layout.columns + gridX] === 0) continue
-
-      let total = 0
-
-      for (let dx = -ESTIMATE_WINDOW; dx <= ESTIMATE_WINDOW; dx++) {
-        const neighborX = gridX + dx
-
-        if (neighborX < 0 || neighborX >= layout.columns) continue
-
-        for (let dy = -ESTIMATE_WINDOW; dy <= ESTIMATE_WINDOW; dy++) {
-          const neighborY = gridY + dy
-
-          if (neighborY < 0 || neighborY >= layout.rows) continue
-
-          const tap =
-            ESTIMATE_TAPS[
-              (dx + ESTIMATE_WINDOW) * tapSize + (dy + ESTIMATE_WINDOW)
-            ]!
-
-          if (tap === 0) continue
-
-          total += grid[neighborY * layout.columns + neighborX]! * tap
-        }
-      }
-
-      if (total > max) max = total
-    }
+  if (scratch.pointNext.length < count) {
+    scratch.pointNext = new Int32Array(nextPowerOfTwo(count))
   }
-
-  return Math.max(1, max)
 }
 
-function estimateMaxIntensityHash(
+function estimateCentroidPeak(
   data: Float32Array,
   count: number,
   radius: number,
   scratch: AggregationScratch,
 ): number {
   ensureScratchCapacity(scratch, count)
+  ensureEstimateCapacity(scratch, count)
 
-  const { cellX, cellY, sum, stamp } = scratch
+  const { cellX, cellY, slot, stamp, pointNext } = scratch
   const mask = stamp.length - 1
   const generation = nextScratchGeneration(scratch)
-  const invCell = ESTIMATE_WINDOW / Math.max(1e-6, radius)
-  const tapSize = ESTIMATE_WINDOW * 2 + 1
+  const inverseRadius = 1 / radius
 
   for (let i = 0; i < count; i++) {
     const offset = i * 3
-    const cx = Math.floor(data[offset]! * invCell)
-    const cy = Math.floor(data[offset + 1]! * invCell)
-    const w = data[offset + 2]!
+    const cx = Math.floor(data[offset]! * inverseRadius)
+    const cy = Math.floor(data[offset + 1]! * inverseRadius)
 
     let index = hashCell(cx, cy) & mask
 
@@ -481,47 +415,194 @@ function estimateMaxIntensityHash(
       stamp[index] = generation
       cellX[index] = cx
       cellY[index] = cy
-      sum[index] = w
-    } else {
-      sum[index] = sum[index]! + w
+      slot[index] = -1
     }
+    pointNext[i] = slot[index]!
+    slot[index] = i
   }
 
-  let max = 0
+  const candidateIndex = scratch.candidateIndex
+  const candidateValue = scratch.candidateValue
 
-  for (let index = 0; index <= mask; index++) {
-    if (stamp[index] !== generation) continue
+  candidateIndex.fill(-1)
+  candidateValue.fill(Number.NEGATIVE_INFINITY)
 
-    const cx = cellX[index]!
-    const cy = cellY[index]!
-    let total = 0
+  let candidateCount = 0
+  let max = 1
 
-    for (let dx = -ESTIMATE_WINDOW; dx <= ESTIMATE_WINDOW; dx++) {
-      for (let dy = -ESTIMATE_WINDOW; dy <= ESTIMATE_WINDOW; dy++) {
-        const tap =
-          ESTIMATE_TAPS[
-            (dx + ESTIMATE_WINDOW) * tapSize + (dy + ESTIMATE_WINDOW)
-          ]!
+  for (let pointIndex = 0; pointIndex < count; pointIndex++) {
+    const offset = pointIndex * 3
+    const density = sampleDensity(
+      data[offset]!,
+      data[offset + 1]!,
+      data,
+      radius,
+      inverseRadius,
+      scratch,
+      generation,
+      mask,
+    )
 
-        if (tap === 0) continue
+    if (density > max) max = density
+    candidateCount = insertPeakCandidate(
+      pointIndex,
+      density,
+      candidateIndex,
+      candidateValue,
+      candidateCount,
+    )
+  }
 
-        const nx = cx + dx
-        const ny = cy + dy
-        let probe = hashCell(nx, ny) & mask
+  for (let candidate = 0; candidate < candidateCount; candidate++) {
+    const pointIndex = candidateIndex[candidate]!
+    const offset = pointIndex * 3
+    let x = data[offset]!
+    let y = data[offset + 1]!
 
-        while (stamp[probe] === generation) {
-          if (cellX[probe] === nx && cellY[probe] === ny) {
-            total += sum[probe]! * tap
-            break
-          }
+    for (let iteration = 0; iteration < ESTIMATE_MODE_ITERATIONS; iteration++) {
+      sampleDensity(
+        x,
+        y,
+        data,
+        radius,
+        inverseRadius,
+        scratch,
+        generation,
+        mask,
+        true,
+      )
 
-          probe = (probe + 1) & mask
-        }
+      const denominator = scratch.mode[1]!
+
+      if (denominator <= 0) break
+
+      const nextX = scratch.mode[2]! / denominator
+      const nextY = scratch.mode[3]! / denominator
+      const deltaX = nextX - x
+      const deltaY = nextY - y
+
+      x = nextX
+      y = nextY
+      if (deltaX * deltaX + deltaY * deltaY <= ESTIMATE_MODE_EPSILON_SQUARED) {
+        break
       }
     }
 
-    if (total > max) max = total
+    const density = sampleDensity(
+      x,
+      y,
+      data,
+      radius,
+      inverseRadius,
+      scratch,
+      generation,
+      mask,
+    )
+
+    if (density > max) max = density
   }
 
-  return Math.max(1, max)
+  return max
+}
+
+function insertPeakCandidate(
+  pointIndex: number,
+  value: number,
+  candidateIndex: Int32Array,
+  candidateValue: Float64Array,
+  count: number,
+): number {
+  if (
+    count === ESTIMATE_CANDIDATE_LIMIT &&
+    value <= candidateValue[count - 1]!
+  ) {
+    return count
+  }
+
+  const nextCount = Math.min(count + 1, ESTIMATE_CANDIDATE_LIMIT)
+  let insertAt = Math.min(count, ESTIMATE_CANDIDATE_LIMIT - 1)
+
+  while (insertAt > 0 && value > candidateValue[insertAt - 1]!) {
+    if (insertAt < ESTIMATE_CANDIDATE_LIMIT) {
+      candidateIndex[insertAt] = candidateIndex[insertAt - 1]!
+      candidateValue[insertAt] = candidateValue[insertAt - 1]!
+    }
+    insertAt--
+  }
+
+  candidateIndex[insertAt] = pointIndex
+  candidateValue[insertAt] = value
+
+  return nextCount
+}
+
+function sampleDensity(
+  x: number,
+  y: number,
+  data: Float32Array,
+  radius: number,
+  inverseRadius: number,
+  scratch: AggregationScratch,
+  generation: number,
+  mask: number,
+  collectMode = false,
+): number {
+  const { cellX, cellY, slot, stamp, pointNext, mode } = scratch
+  const centerX = Math.floor(x * inverseRadius)
+  const centerY = Math.floor(y * inverseRadius)
+  const inverseRadiusSquared = inverseRadius * inverseRadius
+  let density = 0
+  let denominator = 0
+  let weightedX = 0
+  let weightedY = 0
+
+  for (let deltaX = -1; deltaX <= 1; deltaX++) {
+    const neighborX = centerX + deltaX
+
+    for (let deltaY = -1; deltaY <= 1; deltaY++) {
+      const neighborY = centerY + deltaY
+      let probe = hashCell(neighborX, neighborY) & mask
+
+      while (stamp[probe] === generation) {
+        if (cellX[probe] === neighborX && cellY[probe] === neighborY) {
+          for (
+            let pointIndex = slot[probe]!;
+            pointIndex >= 0;
+            pointIndex = pointNext[pointIndex]!
+          ) {
+            const offset = pointIndex * 3
+            const pointX = data[offset]!
+            const pointY = data[offset + 1]!
+            const dx = x - pointX
+            const dy = y - pointY
+            const normalizedSquared = (dx * dx + dy * dy) * inverseRadiusSquared
+
+            if (normalizedSquared >= 1) continue
+
+            const weight = data[offset + 2]!
+            const kernel = 1 - normalizedSquared
+
+            density += weight * kernel * kernel
+            if (collectMode) {
+              const coefficient = weight * kernel
+
+              denominator += coefficient
+              weightedX += coefficient * pointX
+              weightedY += coefficient * pointY
+            }
+          }
+          break
+        }
+
+        probe = (probe + 1) & mask
+      }
+    }
+  }
+
+  mode[0] = density
+  mode[1] = denominator
+  mode[2] = weightedX
+  mode[3] = weightedY
+
+  return density
 }

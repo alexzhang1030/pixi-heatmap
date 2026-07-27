@@ -1,4 +1,4 @@
-import { DOMAdapter } from "pixi.js"
+import { Container, DOMAdapter } from "pixi.js"
 import { describe, expect, it } from "vitest"
 
 import { HeatmapLayer } from "../src/HeatmapLayer"
@@ -16,9 +16,21 @@ const stubRenderer = {
   gl: {},
   render: () => {},
 } as never
+const floatStubRenderer = {
+  gl: {},
+  context: { extensions: { colorBufferFloat: {} } },
+  render: () => {},
+} as never
+
+interface TestPoint {
+  x: number
+  y: number
+  value: number
+}
 
 // Pixi only writes worldTransform during a real render pass, so the tests
-// set it directly — _trackWorldZoom reads it, it never computes it.
+// set it directly for an unparented layer. Parented layers compute the current
+// global transform so a parent scale change reaches the same prerender frame.
 function setWorldTransform(
   layer: HeatmapLayer,
   scale: number,
@@ -51,6 +63,20 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.destroy()
   })
 
+  it("observes a parent scale change on the first update", () => {
+    const parent = new Container()
+    const layer = new HeatmapLayer({ width: 100, height: 100 })
+
+    parent.addChild(layer)
+    parent.scale.set(2)
+    layer.update(stubRenderer)
+
+    expect(layer.zoom).toBeCloseTo(2, 5)
+
+    layer.destroy()
+    parent.destroy()
+  })
+
   it("is rotation-invariant: rotation alone never changes the zoom", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 
@@ -79,42 +105,123 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.destroy()
   })
 
-  it("re-estimates an 'auto' maxIntensity when the zoom changes the kernel radius", () => {
+  it("restores refined overlap density after zoom settles and caches it by radius", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
     const layer = new HeatmapLayer({
       width: 200,
       height: 200,
       maxIntensity: "auto",
       aggregation: false,
     })
-
-    // 6-unit grid: at radius 25 (zoom 1) each kernel covers ~50 points, at
-    // radius 25/8 (zoom 8) barely one — the auto estimate must drop.
-    const points = []
-
-    for (let x = 0; x < 20; x++) {
-      for (let y = 0; y < 20; y++) {
-        points.push({ x: 10 + x * 6, y: 10 + y * 6, value: 1 })
-      }
-    }
-    layer.setPoints(points)
+    layer.setPoints([
+      { x: 90, y: 100, value: 1 },
+      { x: 96, y: 100, value: 1 },
+    ])
 
     setWorldTransform(layer, 1)
     layer.update(stubRenderer)
-    const maxAtZoom1 = (layer as never as { _maxIntensity: number })
-      ._maxIntensity
+    const maxAtZoom1 = layer.maxIntensity
 
-    setWorldTransform(layer, 8)
+    now.mockReturnValue(1_010)
+    setWorldTransform(layer, 2)
     layer.update(stubRenderer)
-    const maxAtZoom8 = (layer as never as { _maxIntensity: number })
-      ._maxIntensity
+    const maxDuringZoom = layer.maxIntensity
 
-    expect(maxAtZoom1).toBeGreaterThan(1)
-    expect(maxAtZoom8).toBeLessThan(maxAtZoom1)
+    now.mockReturnValue(1_161)
+    layer.update(stubRenderer)
+    const maxAfterSettle = layer.maxIntensity
+
+    expect(maxAtZoom1).toBeCloseTo(1.94281472, 8)
+    expect(maxAfterSettle).toBeCloseTo(1.77623552, 8)
+    expect(maxDuringZoom).toBeGreaterThan(maxAfterSettle)
+    expect(maxDuringZoom / maxAfterSettle).toBeLessThan(1.1)
+
+    now.mockReturnValue(1_170)
+    setWorldTransform(layer, 1)
+    layer.update(stubRenderer)
+
+    expect(layer.maxIntensity).toBeCloseTo(maxAtZoom1, 8)
 
     layer.destroy()
+    now.mockRestore()
   })
 
-  it("rescales an 'auto' maxIntensity by r² instantly on zoom change (no 250 ms step)", () => {
+  it("estimates settled zoom density from the aggregated splat source", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      maxIntensity: "auto",
+      aggregation: true,
+      aggregationCellSize: 10,
+      worker: false,
+    })
+    layer.setPoints([
+      { x: 10, y: 10, value: 1 },
+      { x: 14, y: 10, value: 1 },
+      { x: 20, y: 10, value: 1 },
+    ])
+    layer.update(stubRenderer)
+
+    expect(layer.maxIntensity).toBeCloseTo(2.8658347752240676, 8)
+
+    now.mockReturnValue(1_010)
+    setWorldTransform(layer, 2)
+    layer.update(stubRenderer)
+    const maxDuringZoom = layer.maxIntensity
+
+    now.mockReturnValue(1_161)
+    layer.update(stubRenderer)
+    const maxAfterSettle = layer.maxIntensity
+
+    // The first two source points aggregate to one splat at (12, 10) with
+    // weight 2. The refined shader-kernel peak at radius 12.5 is therefore
+    // 2.494263109; the three raw points produce 2.404682009.
+    expect(maxAfterSettle).toBeCloseTo(2.4942631090827994, 8)
+    expect(maxDuringZoom).toBeGreaterThan(maxAfterSettle)
+    expect(maxDuringZoom / maxAfterSettle).toBeLessThan(1.15)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("keeps auto max invariant across estimator grid boundaries", () => {
+    function measure(points: TestPoint[]) {
+      const layer = new HeatmapLayer({
+        width: 100,
+        height: 100,
+        radius: 25,
+        maxIntensity: "auto",
+        aggregation: false,
+      })
+
+      layer.setPoints(points)
+      layer.update(stubRenderer)
+      const max = layer.maxIntensity
+
+      layer.destroy()
+
+      return max
+    }
+
+    const sameCell = measure([
+      { x: 5.24, y: 5.24, value: 1 },
+      { x: 5.26, y: 5.26, value: 1 },
+    ])
+    const diagonalBoundary = measure([
+      { x: 6.24, y: 6.24, value: 1 },
+      { x: 6.26, y: 6.26, value: 1 },
+    ])
+
+    expect(sameCell).toBeCloseTo(2, 5)
+    expect(diagonalBoundary).toBeCloseTo(sameCell, 5)
+  })
+
+  it("tracks calibrated density growth immediately on zoom change", () => {
     const layer = new HeatmapLayer({
       width: 200,
       height: 200,
@@ -136,17 +243,196 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     const maxAtZoom1 = (layer as never as { _maxIntensity: number })
       ._maxIntensity
 
-    // This zoom change lands inside the 250 ms throttle window, so the full
-    // estimate is deferred — but the max must still move instantly by
-    // (r_new/r_old)² = (zoom_old/zoom_new)², or the field visibly steps.
+    // The calibrated peak curve updates in the same frame as the viewport.
     setWorldTransform(layer, 2)
     layer.update(stubRenderer)
     const maxAtZoom2 = (layer as never as { _maxIntensity: number })
       ._maxIntensity
 
-    expect(maxAtZoom2).toBeCloseTo(maxAtZoom1 / 4, 8)
+    expect(maxAtZoom2 / maxAtZoom1).toBeGreaterThan(0.25)
+    expect(maxAtZoom2 / maxAtZoom1).toBeLessThan(0.3)
 
     layer.destroy()
+  })
+
+  it("returns to the same auto max immediately after a zoom round trip", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+    layer.setPoints([{ x: 100, y: 100, value: 1 }])
+    layer.update(stubRenderer)
+    const baseline = layer.maxIntensity
+
+    // Cross the estimator's throttle window while zooming in. A full
+    // estimate at this intermediate radius used to become the next r²
+    // rescale base, so returning to the original radius changed the domain.
+    now.mockReturnValue(1_200)
+    layer.setZoom(2)
+
+    now.mockReturnValue(1_210)
+    layer.setZoom(1)
+
+    expect(layer.maxIntensity).toBeCloseTo(baseline, 8)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("keeps cached auto max across a settled zoom aggregation rebuild", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 25,
+      maxIntensity: "auto",
+      aggregation: true,
+      worker: false,
+    })
+
+    layer.setPoints([
+      { x: 10, y: 10, value: 1 },
+      { x: 14, y: 10, value: 1 },
+      { x: 20, y: 10, value: 1 },
+    ])
+    layer.update(stubRenderer)
+    const baseline = layer.maxIntensity
+
+    now.mockReturnValue(1_010)
+    layer.setZoom(2)
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_161)
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_162)
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_170)
+    layer.setZoom(1)
+
+    expect(layer.maxIntensity).toBeCloseTo(baseline, 8)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("eases a large normalization correction across frames", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 25,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+    layer.setPoints([{ x: 100, y: 100, value: 1 }])
+    layer.update(floatStubRenderer)
+    layer.setMaxIntensity(200)
+
+    now.mockReturnValue(1_010)
+    ;(layer as unknown as {
+      _transitionMaxIntensity: (value: number) => void
+    })._transitionMaxIntensity(2)
+    const transitionStart = layer.maxIntensity
+
+    now.mockReturnValue(1_070)
+    layer.update(floatStubRenderer)
+    const transitionMiddle = layer.maxIntensity
+
+    now.mockReturnValue(1_131)
+    layer.update(floatStubRenderer)
+    const refined = layer.maxIntensity
+
+    expect(transitionStart).toBe(200)
+    expect(transitionMiddle).toBeLessThan(transitionStart)
+    expect(transitionMiddle).toBeGreaterThan(refined)
+    expect(refined).toBe(2)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("uses calibrated peak growth for an unseen radius", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 25,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+    layer.setPoints([
+      { x: 90, y: 100, value: 1 },
+      { x: 96, y: 100, value: 1 },
+    ])
+    layer.update(floatStubRenderer)
+
+    now.mockReturnValue(1_010)
+    layer.setZoom(0.1)
+
+    expect(layer.maxIntensity).toBeGreaterThanOrEqual(1)
+    expect(layer.maxIntensity).toBeLessThan(3)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("caps unseen-radius prediction at the total splat weight", () => {
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 25,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+    const points = []
+
+    for (let x = 0; x < 20; x++) {
+      for (let y = 0; y < 20; y++) {
+        points.push({ x: 10 + x * 4, y: 10 + y * 4, value: 1 })
+      }
+    }
+    layer.setPoints(points)
+    layer.update(floatStubRenderer)
+    layer.setZoom(0.0001)
+
+    expect(layer.maxIntensity).toBe(points.length)
+
+    layer.destroy()
+  })
+
+  it("keeps auto max at or above the strongest individual point", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+    layer.setPoints([{ x: 100, y: 100, value: 4 }])
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_010)
+    layer.setZoom(10)
+
+    expect(layer.maxIntensity).toBe(4)
+
+    layer.destroy()
+    now.mockRestore()
   })
 
   it("keeps a derived aggregation cell size in sync with radius changes", () => {
@@ -158,10 +444,59 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     expect(layer.aggregationCellSize).toBe(8)
 
+    layer.setZoom(2)
+
+    expect(layer.aggregationCellSize).toBe(4)
+
+    layer.setZoom(1)
     layer.setRadius(4)
 
     expect(layer.aggregationCellSize).toBe(1)
     layer.destroy()
+  })
+
+  it("defers adaptive resolution changes until zoom aggregation replacement is ready", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      maxIntensity: 1,
+      aggregation: true,
+      worker: false,
+      resolution: "adaptive",
+    })
+    layer.setPoints([
+      { x: 80, y: 100, value: 1 },
+      { x: 120, y: 100, value: 1 },
+    ])
+    layer.update(stubRenderer)
+
+    for (let frame = 1; frame <= 6; frame++) {
+      now.mockReturnValue(1_000 + frame * 25)
+      layer.update(stubRenderer)
+    }
+
+    now.mockReturnValue(1_175)
+    layer.setZoom(0.85)
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_350)
+    layer.update(stubRenderer)
+
+    expect(layer.currentResolution).toBe(1)
+
+    now.mockReturnValue(1_375)
+    layer.update(stubRenderer)
+    expect(layer.currentResolution).toBe(1)
+
+    now.mockReturnValue(1_400)
+    layer.update(stubRenderer)
+    expect(layer.currentResolution).toBe(0.85)
+
+    layer.destroy()
+    now.mockRestore()
   })
 
   it("preserves an explicitly configured aggregation cell size", () => {

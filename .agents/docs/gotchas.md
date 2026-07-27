@@ -79,7 +79,23 @@ Three measurement artifacts cost real time during the trail-flicker hunt: the pl
 
 ## Auto max-intensity must use the splat kernel, not raw weights
 
-`estimateMaxIntensity` summing raw weights over radius-sized neighborhoods overestimates the true peak ~3–4× (the kernel `K(t)=max(0,1-t²)²` weights neighbors down). Normalized against that, everything but the hottest cell cores falls under the LUT alpha threshold → the heatmap renders as a mosaic of grid cells. The estimator must kernel-weight neighbors exactly like the GPU splat does (`src/data/aggregate.ts`).
+`estimateMaxIntensity` summing raw weights over radius-sized neighborhoods overestimates the true peak ~3–4× (the kernel `K(t)=max(0,1-t²)²` weights neighbors down). Normalized against that, everything but the hottest cell cores falls under the LUT alpha threshold → the heatmap renders as a mosaic of grid cells. Fixed-grid taps also make the estimate depend on translation across cell boundaries. The estimator kernel-weights neighbors like the GPU splat, evaluates actual splat coordinates, and refines the strongest candidate modes (`src/data/aggregate.ts`).
+
+## Zoom-stream auto max needs a stable refined-estimate anchor
+
+The true kernel peak changes with radius according to the point distribution. Chaining predictions from the current max lets an intermediate zoom redefine later predictions; revisiting the original radius then produces a different domain and visible color pulsing. A stable calibration scoped to each data refresh plus cached settled samples makes the result path-independent. Aggregated layers estimate from the retained aggregation result because raw source points describe a different splat field.
+
+A single r² anchor overestimates growing-radius peaks on finite and path-like map structure. In the 9,367-point playground dataset, radius `923.46` produced a predicted max of `3517.51` and an exact max of `294.70`; the inflated domain faded the layer to gray during the gesture. Seed the radius cache with exact peaks at 1× and 4× radius, then use the closest cached pair for bounded log-log prediction. Clamp its exponent to `[0, 2]`, its lower edge to the strongest splat, and its upper edge to total positive splat weight. This adds one estimator pass when the data domain refreshes and keeps interactive zoom work bounded by the 128-entry cache.
+
+Large refined corrections can move the whole LUT domain in one frame. Float accumulation targets ease corrections of 2× or more over a 120 ms log-space smoothstep; each frame stays multiplicatively close. `rgba8unorm` keeps immediate correction because changing its normalization also requires a complete re-splat. `tests/auto-zoom.test.ts` pins calibrated unseen radii, physical bounds, overlap recovery, cached round trips, and the refined-domain transition.
+
+## Zoom tracking reads the current global transform
+
+Pixi refreshes `worldTransform` during render traversal, so a prerender listener can observe the previous frame after its parent scale changes. `HeatmapLayer` reads parented transforms through `getGlobalTransform()` before deriving zoom, which synchronizes the effective radius and re-splat on the first rendered frame. The default aggregation cell follows `effectiveRadius / 4`; its zoom rebuild waits 150 ms while the current accumulation texture stays visible. This keeps interactive zoom colored continuously and replaces the aggregation source once the new cell result lands.
+
+## Adaptive resize waits for zoom aggregation
+
+`_resizeTargets()` binds a freshly created accumulation texture to the colorize mesh. A zoom aggregation replacement may still be preparing its master splat buffers at that moment. Applying both transitions in one update exposes the empty target for one outer render, producing a full gray flash. Adaptive scale changes now wait while zoom aggregation is scheduled, running, or backed by stale append buffers. The replacement splats into the populated target first; the following frame resizes and immediately performs a complete splat.
 
 ## rgba16float accumulation overflows at 65504 — scale weights before splatting
 
