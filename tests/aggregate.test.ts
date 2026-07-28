@@ -330,6 +330,38 @@ describe("estimateMaxIntensity", () => {
     expect(estimateMaxIntensity(new Float32Array(0), 0, 10, scratch)).toBe(1)
   })
 
+  it("matches the effective float16 peak after dense fractional additions", () => {
+    const count = 4096
+    const input = new Float32Array(count * 3)
+    const ringRadius = 10 * Math.sqrt(1 - Math.sqrt(0.75))
+
+    for (let index = 0; index < count; index++) {
+      const angle = (index / count) * Math.PI * 2
+
+      input[index * 3] = 50 + Math.cos(angle) * ringRadius
+      input[index * 3 + 1] = 50 + Math.sin(angle) * ringRadius
+      input[index * 3 + 2] = 1
+    }
+
+    const mathematical = estimateMaxIntensity(
+      input,
+      count,
+      10,
+      createAggregationScratch(),
+    )
+    const float16 = estimateMaxIntensity(
+      input,
+      count,
+      10,
+      createAggregationScratch(),
+      undefined,
+      "float16",
+    )
+
+    expect(mathematical).toBeGreaterThan(3000)
+    expect(float16).toBe(1024)
+  })
+
   it("matches the hash peak estimate exactly on a bounded grid", () => {
     const count = 12_000
     const input = new Float32Array(count * 3)

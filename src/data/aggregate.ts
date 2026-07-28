@@ -27,6 +27,8 @@ export interface AggregationBounds {
   minY?: number
 }
 
+export type IntensityEstimatePrecision = "float32" | "float16"
+
 interface DenseLayout {
   minCellX: number
   minCellY: number
@@ -501,19 +503,17 @@ const ESTIMATE_MODE_ITERATIONS = 6
 const ESTIMATE_MODE_EPSILON_SQUARED = 1e-8
 
 /**
- * CPU-side estimate of the peak splat density, consistent with what the GPU
- * actually accumulates: the density at any point is Σ wᵢ·K(dist/radius) with
- * K(t) = max(0, 1 - t^2)^2, so each neighbor must be weighted by the kernel,
- * not by its raw weight (summing raw weights overestimates the true peak
- * ~3-4x, which normalizes everything but the hottest cell cores below the
- * LUT's alpha threshold and renders a mosaic of grid cells).
+ * CPU-side estimate of the peak splat density. The mathematical field is
+ * Σ wᵢ·K(dist/radius), where K(t) = max(0, 1 - t^2)^2. Float16 mode adds a
+ * final source-order pass over the strongest pixel neighborhoods to model
+ * the precision steps of the accumulation texture sampled by the colorizer.
  *
  * Points first merge into weighted centroids at radius/4 to bound the work.
  * A radius-sized spatial hash then evaluates the shader kernel from the real
  * centroid coordinates. The strongest candidates receive a compact
  * mean-shift refinement, which recovers peaks between splat centers while
- * keeping the estimator translation-invariant and allocation-free after its
- * scratch buffers have grown.
+ * keeping the mathematical estimator translation-invariant and
+ * allocation-free after its scratch buffers have grown.
  */
 export function estimateMaxIntensity(
   data: Float32Array,
@@ -521,10 +521,13 @@ export function estimateMaxIntensity(
   radius: number,
   scratch: AggregationScratch,
   bounds?: AggregationBounds,
+  precision: IntensityEstimatePrecision = "float32",
+  resolutionScale = 1,
 ): number {
   if (count === 0) return 1
 
   const safeRadius = Math.max(1e-6, radius)
+  const safeResolutionScale = Math.max(1e-6, resolutionScale)
 
   ensureEstimateCapacity(scratch, count)
   const estimateCount = aggregatePoints(
@@ -541,6 +544,10 @@ export function estimateMaxIntensity(
     estimateCount,
     safeRadius,
     scratch,
+    precision,
+    data,
+    count,
+    safeResolutionScale,
   )
 }
 
@@ -561,6 +568,10 @@ function estimateCentroidPeak(
   count: number,
   radius: number,
   scratch: AggregationScratch,
+  precision: IntensityEstimatePrecision,
+  sourceData: Float32Array,
+  sourceCount: number,
+  resolutionScale: number,
 ): number {
   ensureScratchCapacity(scratch, count)
   ensureEstimateCapacity(scratch, count)
@@ -602,6 +613,7 @@ function estimateCentroidPeak(
 
   let candidateCount = 0
   let max = 1
+  let float16Max = 1
 
   for (let pointIndex = 0; pointIndex < count; pointIndex++) {
     const offset = pointIndex * 3
@@ -673,9 +685,106 @@ function estimateCentroidPeak(
     )
 
     if (density > max) max = density
+    if (precision === "float16") {
+      float16Max = Math.max(
+        float16Max,
+        sampleFloat16PixelNeighborhood(
+          x,
+          y,
+          sourceData,
+          sourceCount,
+          radius,
+          resolutionScale,
+        ),
+      )
+    }
+  }
+
+  return precision === "float16" ? float16Max : max
+}
+
+function sampleFloat16PixelNeighborhood(
+  x: number,
+  y: number,
+  data: Float32Array,
+  count: number,
+  radius: number,
+  resolutionScale: number,
+): number {
+  const scaledX = x * resolutionScale - 0.5
+  const scaledY = y * resolutionScale - 0.5
+  const baseX = Math.floor(scaledX)
+  const baseY = Math.floor(scaledY)
+  let max = 0
+
+  for (let offsetX = 0; offsetX <= 1; offsetX++) {
+    const sampleX = (baseX + offsetX + 0.5) / resolutionScale
+
+    for (let offsetY = 0; offsetY <= 1; offsetY++) {
+      const sampleY = (baseY + offsetY + 0.5) / resolutionScale
+      const density = sampleFloat16Density(
+        sampleX,
+        sampleY,
+        data,
+        count,
+        radius,
+      )
+
+      if (density > max) max = density
+    }
   }
 
   return max
+}
+
+/**
+ * Fixed-function blending into rgba16float loses fractional additions at
+ * each binary16 precision step. Positive density accumulation on current
+ * WebGL/WebGPU implementations follows truncation toward zero closely, so
+ * reproducing that conversion after every source splat predicts the field
+ * that the color pass actually samples.
+ */
+function sampleFloat16Density(
+  x: number,
+  y: number,
+  data: Float32Array,
+  count: number,
+  radius: number,
+): number {
+  const inverseRadiusSquared = 1 / (radius * radius)
+  let density = 0
+
+  for (let pointIndex = 0; pointIndex < count; pointIndex++) {
+    const offset = pointIndex * 3
+    const dx = x - data[offset]!
+    const dy = y - data[offset + 1]!
+    const normalizedSquared = (dx * dx + dy * dy) * inverseRadiusSquared
+
+    if (normalizedSquared >= 1) continue
+
+    const kernel = 1 - normalizedSquared
+    const contribution = data[offset + 2]! * kernel * kernel
+
+    density = truncateFloat16(density + contribution)
+  }
+
+  return density
+}
+
+function truncateFloat16(value: number): number {
+  if (value === 0 || !Number.isFinite(value)) return value
+
+  const sign = Math.sign(value)
+  const magnitude = Math.abs(value)
+
+  if (magnitude > 65_504) return sign * Number.POSITIVE_INFINITY
+
+  const step =
+    magnitude < 2 ** -14
+      ? 2 ** -24
+      : 2 ** (Math.floor(Math.log2(magnitude)) - 10)
+
+  return sign * Math.floor(magnitude / step) * step
 }
 
 function insertPeakCandidate(

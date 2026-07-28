@@ -89,7 +89,7 @@ heatmap.rotateTo(0);
 | `minZoom` | `number` | unset | Lower bound for effective kernel compensation and radius-derived aggregation. |
 | `maxZoom` | `number` | unset | Upper bound for effective kernel compensation and radius-derived aggregation. |
 | `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
-| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates cached CPU kernel peaks across radius, applies physical bounds, and eases refined corrections on float targets through CPU-only estimation. |
+| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates cached, accumulation-format-aware kernel peaks across radius, applies physical bounds, and eases refined corrections on float targets through CPU-only estimation. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Keep up to 16,384 radius-following points as raw splats, then use a continuous bilinear grid for larger datasets. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
@@ -137,6 +137,7 @@ pnpm test         # vitest — data layer, gradient, aggregation, adaptive contr
 node scripts/verify-heatmap.mjs   # headless-Chrome e2e: both backends, pixel readback
 node scripts/verify-draw-calls.mjs # 500k direct path: one splat draw + one colorize draw
 node scripts/stress-heatmap.mjs   # playground static + trail-mode stress, saves screenshots
+node scripts/check-playground-zoom-extremes.mjs webgl # min/fit zoom retain the red endpoint
 pnpm docs:check-cursor             # homepage cursor alignment at DPR 2
 pnpm docs:check-zoom-bounds        # viewport scale stays independent from effective zoom bounds
 ```

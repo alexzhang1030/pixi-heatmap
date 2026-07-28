@@ -1485,12 +1485,10 @@ export class HeatmapLayer extends Container {
     this._autoMaxPending = false
     this._autoMaxDueAt = 0
     const floor = this._updateAutoMaxBounds(source.data, source.count)
-    const estimate = estimateMaxIntensity(
+    const estimate = this._estimateMaxIntensity(
       source.data,
       source.count,
       this._intensity.radius,
-      this._scratch,
-      this._aggregationBounds,
     )
 
     this._setAutoMaxAnchor(estimate, floor)
@@ -1508,12 +1506,10 @@ export class HeatmapLayer extends Container {
 
     this._lastAutoMaxEstimate = performance.now()
     const floor = this._updateAutoMaxBounds(source.data, source.count)
-    const estimate = estimateMaxIntensity(
+    const estimate = this._estimateMaxIntensity(
       source.data,
       source.count,
       this._intensity.radius,
-      this._scratch,
-      this._aggregationBounds,
     )
     const value = Math.max(floor, estimate)
 
@@ -1652,17 +1648,27 @@ export class HeatmapLayer extends Container {
       const radius = this._autoMaxAnchorRadius * ratio
       const value = Math.max(
         this._autoMaxFloor,
-        estimateMaxIntensity(
-          data,
-          count,
-          radius,
-          this._scratch,
-          this._aggregationBounds,
-        ),
+        this._estimateMaxIntensity(data, count, radius),
       )
 
       this._cacheAutoMaxSample(radius, value)
     }
+  }
+
+  private _estimateMaxIntensity(
+    data: Float32Array,
+    count: number,
+    radius: number,
+  ): number {
+    return estimateMaxIntensity(
+      data,
+      count,
+      radius,
+      this._scratch,
+      this._aggregationBounds,
+      this._format === "rgba16float" ? "float16" : "float32",
+      this._resolutionScale,
+    )
   }
 
   private _clearAutoMaxSamples(preserveCeiling = false): void {
@@ -1781,6 +1787,7 @@ export class HeatmapLayer extends Container {
 
     if (this._format === "rgba8unorm") {
       this._applyMaxIntensity(this._maxIntensity)
+      if (this._options.maxIntensity === "auto") this._updateAutoMax()
     }
   }
 

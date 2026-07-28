@@ -9,6 +9,7 @@ All notable changes to this project are documented here.
 - Radius-derived aggregation now refreshes at frame cadence during continuous wheel zoom and converges on the final gesture frame.
 - Radius-following aggregation now keeps datasets up to 16,384 points on raw splats and uses continuous bilinear grid weights for larger datasets, removing centroid jumps from Playground zoom.
 - Auto-intensity now pre-calibrates in both zoom directions and eases refined float-target corrections over 120 ms.
+- Auto-intensity now models `rgba16float` blend precision at candidate pixel neighborhoods, keeping dense raw fields normalized to their rendered peak through extreme zoom.
 
 ## [0.2.0] - 2026-07-27
 

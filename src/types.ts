@@ -30,8 +30,8 @@ export interface HeatmapLayerOptions {
   gradient?: HeatmapGradient
   /**
    * Density value that maps to the top of the gradient. A number is a fixed
-   * normalization; 'auto' estimates the peak density from the data (recomputed
-   * when points change). Default 10.
+   * normalization; 'auto' estimates the accumulation-format-aware peak from
+   * the data (recomputed when points change). Default 10.
    */
   maxIntensity?: number | "auto"
   /**

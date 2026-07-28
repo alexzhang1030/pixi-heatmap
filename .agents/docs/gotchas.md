@@ -81,13 +81,15 @@ Three measurement artifacts cost real time during the trail-flicker hunt: the pl
 
 `estimateMaxIntensity` summing raw weights over radius-sized neighborhoods overestimates the true peak ~3–4× (the kernel `K(t)=max(0,1-t²)²` weights neighbors down). Normalized against that, everything but the hottest cell cores falls under the LUT alpha threshold → the heatmap renders as a mosaic of grid cells. Fixed-grid taps also make the estimate depend on translation across cell boundaries. The estimator kernel-weights neighbors like the GPU splat, evaluates actual splat coordinates, and refines the strongest candidate modes (`src/data/aggregate.ts`).
 
+The rendered `rgba16float` peak can also sit below the mathematical kernel sum once repeated fractional additions reach a binary16 precision step. The estimator samples the strongest modes at accumulation-pixel centers and applies the observed per-add float16 conversion in source order. `rgba8unorm` keeps the mathematical estimate because its weights are pre-scaled before splatting.
+
 ## Zoom-stream auto max needs a stable refined-estimate anchor
 
 The true kernel peak changes with radius according to the point distribution. Chaining predictions from the current max lets an intermediate zoom redefine later predictions; revisiting the original radius then produces a different domain and visible color pulsing. A stable calibration scoped to each data refresh plus cached settled samples makes the result path-independent. Aggregated layers estimate from the retained aggregation result because raw source points describe a different splat field.
 
 A single r² anchor overestimates growing-radius peaks on finite and path-like map structure. In the 9,367-point playground dataset, radius `923.46` produced a predicted max of `3517.51` and an exact max of `294.70`; the inflated domain faded the layer to gray during the gesture. Seed the radius cache with exact peaks at `0.25×`, `0.5×`, `1×`, `2×`, and `4×` radius, then use the closest cached pair for bounded log-log prediction. Clamp its exponent to `[0, 2]`, its lower edge to the strongest splat, and its upper edge to total positive splat weight. This adds four estimator passes when the data domain refreshes and keeps interactive zoom work bounded by the 128-entry cache.
 
-Refined corrections can move the whole LUT domain in one frame. Float accumulation targets ease corrections above 0.1% over a 120 ms log-space smoothstep; each frame stays multiplicatively close. `rgba8unorm` keeps immediate correction because changing its normalization also requires a complete re-splat. On the 12,247-point Playground fixture, bidirectional calibration reduced the post-gesture correction from `2.30×` to `1.027×`; the remaining correction advances monotonically across the smoothstep. `tests/auto-zoom.test.ts` pins calibrated unseen radii, physical bounds, overlap recovery, cached round trips, and the refined-domain transition.
+Refined corrections can move the whole LUT domain in one frame. Float accumulation targets ease corrections above 0.1% over a 120 ms log-space smoothstep; each frame stays multiplicatively close. `rgba8unorm` keeps immediate correction because changing its normalization also requires a complete re-splat. On the 12,247-point Playground fixture, fit and minimum zoom normalize at `1024` against WebGL accumulation peaks `1029` and `1036`; both WebGL and WebGPU retain the red LUT endpoint. `tests/auto-zoom.test.ts` pins calibrated unseen radii, physical bounds, overlap recovery, cached round trips, and the refined-domain transition. `scripts/check-playground-zoom-extremes.mjs` pins the real backend endpoints.
 
 ## Zoom tracking reads the current global transform
 
@@ -104,6 +106,10 @@ Extreme zoom-out can expand the effective local radius and its derived aggregati
 ## Adaptive resize waits for zoom aggregation
 
 `_resizeTargets()` binds a freshly created accumulation texture to the colorize mesh. A zoom aggregation replacement may still be preparing its master splat buffers at that moment. Applying both transitions in one update exposes the empty target for one outer render, producing a full gray flash. Adaptive scale changes now wait while zoom aggregation is scheduled, running, or backed by stale append buffers. The replacement splats into the populated target first; the following frame resizes and immediately performs a complete splat.
+
+## rgba16float fractional additions plateau at binary16 precision steps
+
+Binary16 spacing grows with magnitude. On the 12,247-point Playground raw source, every instance reaches the GPU while the accumulation texture plateaus at `G = 2048` and `R ≈ 1030`; the mathematical R peak grows from `4947` at fit zoom to `8269` at minimum zoom. Normalizing against the mathematical value removes the red endpoint even though the stored field remains populated. Format-aware auto-intensity models the candidate pixel neighborhoods in source order and maps the LUT to the stored peak. This keeps the stable raw splat source and its zero transition residual through the zoom gesture.
 
 ## rgba16float accumulation overflows at 65504 — scale weights before splatting
 

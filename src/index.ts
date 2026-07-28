@@ -20,6 +20,7 @@ export type { ColorizeFilterOptions } from "./ColorizeFilter"
 export type {
   AggregationBounds,
   AggregationScratch,
+  IntensityEstimatePrecision,
 } from "./data/aggregate"
 export type {
   HeatmapAggregationMode,
