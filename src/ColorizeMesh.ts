@@ -29,18 +29,12 @@ in vec4 vColor;
 out vec4 finalColor;
 
 uniform sampler2D uIntensity;
-uniform sampler2D uPreviousIntensity;
 uniform sampler2D uLut;
 uniform float uMax;
 uniform float uMode;
-uniform float uIntensityMix;
 
 void main() {
-    vec4 intensity = mix(
-        texture(uPreviousIntensity, vUv),
-        texture(uIntensity, vUv),
-        uIntensityMix
-    );
+    vec4 intensity = texture(uIntensity, vUv);
     float density = intensity.r;
 
     if (uMode > 0.5) {
@@ -71,7 +65,6 @@ struct LocalUniforms {
 struct ColorizeUniforms {
     uMax: f32,
     uMode: f32,
-    uIntensityMix: f32,
 }
 
 @group(0) @binding(0) var<uniform> globalUniforms: GlobalUniforms;
@@ -81,8 +74,6 @@ struct ColorizeUniforms {
 @group(2) @binding(2) var uLutSampler: sampler;
 @group(2) @binding(3) var uIntensity: texture_2d<f32>;
 @group(2) @binding(4) var uIntensitySampler: sampler;
-@group(2) @binding(5) var uPreviousIntensity: texture_2d<f32>;
-@group(2) @binding(6) var uPreviousIntensitySampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -113,15 +104,7 @@ fn mainFrag(
     @location(0) uv: vec2<f32>,
     @location(1) tint: vec4<f32>,
 ) -> @location(0) vec4<f32> {
-    let intensity = mix(
-        textureSample(
-            uPreviousIntensity,
-            uPreviousIntensitySampler,
-            uv,
-        ),
-        textureSample(uIntensity, uIntensitySampler, uv),
-        colorizeUniforms.uIntensityMix,
-    );
+    let intensity = textureSample(uIntensity, uIntensitySampler, uv);
     var density = intensity.r;
 
     if (colorizeUniforms.uMode > 0.5) {
@@ -151,9 +134,8 @@ export interface ColorizeMeshOptions {
 
 /**
  * Direct display pass for an accumulated heatmap texture. A custom mesh
- * mixes the previous and current accumulation targets before sampling the
- * gradient LUT in one draw, keeping the layer's normal transform, clipping,
- * tint and alpha behavior.
+ * samples the float accumulation target and gradient LUT in one draw, keeping
+ * the layer's normal transform, clipping, tint and alpha behavior.
  */
 export class ColorizeMesh {
   readonly mesh: Mesh<MeshGeometry, Shader>
@@ -166,7 +148,6 @@ export class ColorizeMesh {
     this._uniforms = new UniformGroup({
       uMax: { value: options.max ?? 10, type: "f32" },
       uMode: { value: options.mode ?? 0, type: "f32" },
-      uIntensityMix: { value: 1, type: "f32" },
     })
     this._geometry = new MeshGeometry({
       positions: new Float32Array(8),
@@ -191,8 +172,6 @@ export class ColorizeMesh {
         uLutSampler: options.lut.source.style,
         uIntensity: options.intensity.source,
         uIntensitySampler: options.intensity.source.style,
-        uPreviousIntensity: options.intensity.source,
-        uPreviousIntensitySampler: options.intensity.source.style,
       },
     })
     this.mesh = new Mesh({
@@ -223,14 +202,6 @@ export class ColorizeMesh {
     this._uniforms.uniforms.uMode = value
   }
 
-  get intensityMix(): number {
-    return this._uniforms.uniforms.uIntensityMix as number
-  }
-
-  set intensityMix(value: number) {
-    this._uniforms.uniforms.uIntensityMix = value
-  }
-
   resize(width: number, height: number): void {
     const positions = this._geometry.positions
 
@@ -253,11 +224,6 @@ export class ColorizeMesh {
   setIntensity(texture: Texture): void {
     this._shader.resources.uIntensity = texture.source
     this._shader.resources.uIntensitySampler = texture.source.style
-  }
-
-  setPreviousIntensity(texture: Texture): void {
-    this._shader.resources.uPreviousIntensity = texture.source
-    this._shader.resources.uPreviousIntensitySampler = texture.source.style
   }
 
   destroy(): void {

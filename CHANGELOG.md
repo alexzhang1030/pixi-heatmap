@@ -6,7 +6,7 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
-- Radius-derived aggregation now cross-fades accumulation levels over 80 ms during continuous wheel zoom and converges to the latest cell size on WebGL and WebGPU.
+- Radius-derived aggregation now refreshes at frame cadence during continuous wheel zoom and converges on the final gesture frame.
 
 ## [0.2.0] - 2026-07-27
 

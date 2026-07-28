@@ -46,7 +46,6 @@ const SYNC_RESULT_POOL_LIMIT = 4
 const SYNC_RESULT_MIN_POINTS = 1024
 const AUTO_MAX_SETTLE_MS = 150
 const ZOOM_AGGREGATION_INTERVAL_MS = 16
-const ZOOM_AGGREGATION_TRANSITION_MS = 80
 const AUTO_MAX_SAMPLE_LIMIT = 128
 const AUTO_MAX_CALIBRATION_RADIUS_RATIO = 4
 const AUTO_MAX_TRANSITION_MS = 120
@@ -116,10 +115,6 @@ export class HeatmapLayer extends Container {
 
   private _rt: RenderTexture | null = null
   private _rtBack: RenderTexture | null = null
-  /** Previous populated target retained while the colorizer cross-fades. */
-  private _zoomAggregationTransitionFromRt: RenderTexture | null = null
-  /** Reusable target held while a newer zoom level is already queued. */
-  private _zoomAggregationTransitionTargetRt: RenderTexture | null = null
   private _lutTexture: Texture
   private _format: AccumulationFormat = "rgba16float"
   private _resolutionScale = 1
@@ -138,10 +133,6 @@ export class HeatmapLayer extends Container {
   private _autoMaxTransitionEndAt = 0
   private _aggregationZoomPending = false
   private _aggregationZoomDueAt = 0
-  private _zoomAggregationTransitionActive = false
-  private _zoomAggregationTransitionPending = false
-  private _zoomAggregationTransitionStartAt = 0
-  private _zoomAggregationTransitionEndAt = 0
   /** Start time of the latest frame-cadenced zoom aggregation. */
   private _lastZoomAggregationAt = Number.NEGATIVE_INFINITY
   private _preserveAutoMaxOnNextFullAggregation = false
@@ -362,8 +353,6 @@ export class HeatmapLayer extends Container {
     this._aggregationZoomPending = false
     this._aggregationZoomDueAt = 0
     this._lastZoomAggregationAt = Number.NEGATIVE_INFINITY
-    this._zoomAggregationTransitionPending = false
-    this._completeZoomAggregationTransition()
     this._preserveAutoMaxOnNextFullAggregation = false
     this._fullAggregationPending = false
     this._aggTailStart = 0
@@ -538,18 +527,7 @@ export class HeatmapLayer extends Container {
       this._store.count > 0 &&
       !this._store.dirty
     ) {
-      if (this._options.decay > 0) {
-        if (
-          !this._zoomAggregationTransitionActive &&
-          !this._zoomAggregationTransitionPending &&
-          this._rt !== null &&
-          !this._rtDirty
-        ) {
-          this._zoomAggregationTransitionPending = true
-        }
-      } else {
-        this._deferZoomAggregation(now)
-      }
+      this._deferZoomAggregation(now)
     }
     this._fullSplatNeeded = true
   }
@@ -735,12 +713,8 @@ export class HeatmapLayer extends Container {
       this._colorize.destroy()
       this._rt?.destroy(true)
       this._rtBack?.destroy(true)
-      this._zoomAggregationTransitionFromRt?.destroy(true)
-      this._zoomAggregationTransitionTargetRt?.destroy(true)
       this._rt = null
       this._rtBack = null
-      this._zoomAggregationTransitionFromRt = null
-      this._zoomAggregationTransitionTargetRt = null
       this._lutTexture.destroy(true)
     }
 
@@ -763,9 +737,7 @@ export class HeatmapLayer extends Container {
           this._options.aggregation &&
           (this._aggregationZoomPending ||
             this._fullAggregationPending ||
-            this._appendsSinceSync ||
-            this._zoomAggregationTransitionActive ||
-            this._zoomAggregationTransitionPending)
+            this._appendsSinceSync)
 
         if (aggregationReplacementPending) {
           // A resize binds a fresh, empty RT to the colorize mesh. Keep the
@@ -845,7 +817,6 @@ export class HeatmapLayer extends Container {
     const now = performance.now()
 
     this._advanceAutoMaxTransition(now)
-    this._advanceZoomAggregationTransition(now)
     if (this._autoMaxPending && now >= this._autoMaxDueAt) {
       this._updateAutoMax()
     }
@@ -880,20 +851,10 @@ export class HeatmapLayer extends Container {
         this._incrementalMin = -1
         this._incrementalMax = -1
         this._setFrameChildren(true, false)
-        const transitionTarget =
-          this._zoomAggregationTransitionPending && !this._rtDirty
-            ? this._takeZoomAggregationTransitionTarget()
-            : null
-
-        this._frameRenderOptions.target = transitionTarget ?? this._rt!
+        this._frameRenderOptions.target = this._rt!
         this._frameRenderOptions.clear = true
         renderer.render(this._frameRenderOptions)
         this._rtDirty = false
-        if (transitionTarget) {
-          this._beginZoomAggregationTransition(transitionTarget, now)
-        } else {
-          this._zoomAggregationTransitionPending = false
-        }
       }
       // A full splat rewrites the whole field; anything staged below would
       // either double-count or draw into a stale target, so the frame ends
@@ -974,9 +935,6 @@ export class HeatmapLayer extends Container {
       this._rtBack = this._rt
       this._rt = target
       this._colorize.setIntensity(target)
-      if (!this._zoomAggregationTransitionActive) {
-        this._colorize.setPreviousIntensity(target)
-      }
       this._decayFrame++
       this._compactDecayHistory()
     }
@@ -1298,13 +1256,6 @@ export class HeatmapLayer extends Container {
       for (const splat of this._pendingSplats) splat.release?.()
       this._pendingSplats.length = 0
 
-      if (
-        result.preserveAutoMaxSamples &&
-        this._rt !== null &&
-        !this._rtDirty
-      ) {
-        this._zoomAggregationTransitionPending = true
-      }
       this._intensity.write(
         result.data,
         result.count,
@@ -1427,14 +1378,11 @@ export class HeatmapLayer extends Container {
 
   private _deferZoomAggregation(now: number): void {
     // The first zoom frame submits immediately. Continued input coalesces at
-    // frame cadence. A visible LOD transition finishes before the next job,
-    // keeping each replacement continuous while the latest cell size waits.
+    // frame cadence, and an in-flight result remains a useful intermediate
+    // LOD while the latest cell size waits behind it.
     const dueAt = Math.max(
       now,
       this._lastZoomAggregationAt + ZOOM_AGGREGATION_INTERVAL_MS,
-      this._zoomAggregationTransitionActive
-        ? this._zoomAggregationTransitionEndAt
-        : now,
     )
 
     if (this._aggregationZoomPending) {
@@ -1454,15 +1402,6 @@ export class HeatmapLayer extends Container {
 
       return
     }
-    if (this._zoomAggregationTransitionPending) return
-    if (this._zoomAggregationTransitionActive) {
-      this._aggregationZoomDueAt = Math.max(
-        this._aggregationZoomDueAt,
-        this._zoomAggregationTransitionEndAt,
-      )
-
-      return
-    }
     if (this._fullAggregationPending) return
 
     this._aggregationZoomPending = false
@@ -1472,79 +1411,6 @@ export class HeatmapLayer extends Container {
     this._appendsSinceSync = true
     this._preserveAutoMaxOnNextFullAggregation = true
     this._fullSplatNeeded = true
-  }
-
-  private _takeZoomAggregationTransitionTarget(): RenderTexture {
-    const target =
-      this._zoomAggregationTransitionTargetRt ?? this._createTarget()
-
-    this._zoomAggregationTransitionTargetRt = null
-
-    return target
-  }
-
-  private _beginZoomAggregationTransition(
-    target: RenderTexture,
-    now: number,
-  ): void {
-    const previous = this._rt!
-
-    this._rt = target
-    this._zoomAggregationTransitionFromRt = previous
-    this._zoomAggregationTransitionPending = false
-    this._zoomAggregationTransitionActive = true
-    this._zoomAggregationTransitionStartAt = now
-    this._zoomAggregationTransitionEndAt = now + ZOOM_AGGREGATION_TRANSITION_MS
-    this._colorize.setPreviousIntensity(previous)
-    this._colorize.setIntensity(target)
-    this._colorize.intensityMix = 0
-
-    if (this._aggregationZoomPending) {
-      this._aggregationZoomDueAt = Math.max(
-        this._aggregationZoomDueAt,
-        this._zoomAggregationTransitionEndAt,
-      )
-    }
-  }
-
-  private _advanceZoomAggregationTransition(now: number): void {
-    if (!this._zoomAggregationTransitionActive) return
-
-    const progress = Math.min(
-      1,
-      Math.max(
-        0,
-        (now - this._zoomAggregationTransitionStartAt) /
-          ZOOM_AGGREGATION_TRANSITION_MS,
-      ),
-    )
-
-    this._colorize.intensityMix = progress * progress * (3 - 2 * progress)
-    if (progress < 1) return
-
-    this._completeZoomAggregationTransition()
-  }
-
-  private _completeZoomAggregationTransition(): void {
-    this._colorize.intensityMix = 1
-    if (this._rt) this._colorize.setPreviousIntensity(this._rt)
-
-    const previous = this._zoomAggregationTransitionFromRt
-
-    if (previous) {
-      // Sustained input reuses the old target for its queued level. Settled
-      // input releases the extra GPU allocation as soon as the mix completes.
-      if (this._aggregationZoomPending) {
-        this._zoomAggregationTransitionTargetRt?.destroy(true)
-        this._zoomAggregationTransitionTargetRt = previous
-      } else {
-        previous.destroy(true)
-      }
-      this._zoomAggregationTransitionFromRt = null
-    }
-    this._zoomAggregationTransitionActive = false
-    this._zoomAggregationTransitionStartAt = 0
-    this._zoomAggregationTransitionEndAt = 0
   }
 
   private _updateAutoMaxThrottled(interval: number = 250): void {
@@ -1874,8 +1740,6 @@ export class HeatmapLayer extends Container {
     this._rt = this._createTarget()
     this._rtDirty = true
     this._colorize.setIntensity(this._rt)
-    this._colorize.setPreviousIntensity(this._rt)
-    this._colorize.intensityMix = 1
     this._colorize.resize(this._options.width, this._options.height)
     this._syncColorizeVisibility()
     this._intensity.root.scale.set(this._resolutionScale)
@@ -1891,8 +1755,6 @@ export class HeatmapLayer extends Container {
 
     const previousRt = this._rt
     const previousRtBack = this._rtBack
-    const previousTransitionFrom = this._zoomAggregationTransitionFromRt
-    const previousTransitionTarget = this._zoomAggregationTransitionTargetRt
 
     // The colorize and decay bind groups subscribe to their texture sources.
     // Pixi destroys a bind group when a bound source is destroyed, so release
@@ -1902,16 +1764,8 @@ export class HeatmapLayer extends Container {
     this._decayPass = null
     this._rt = this._createTarget()
     this._rtBack = null
-    this._zoomAggregationTransitionFromRt = null
-    this._zoomAggregationTransitionTargetRt = null
-    this._zoomAggregationTransitionActive = false
-    this._zoomAggregationTransitionPending = false
-    this._zoomAggregationTransitionStartAt = 0
-    this._zoomAggregationTransitionEndAt = 0
     this._rtDirty = true
     this._colorize.setIntensity(this._rt)
-    this._colorize.setPreviousIntensity(this._rt)
-    this._colorize.intensityMix = 1
     this._colorize.resize(this._options.width, this._options.height)
     this._syncColorizeVisibility()
     this._intensity.root.scale.set(this._resolutionScale)
@@ -1919,8 +1773,6 @@ export class HeatmapLayer extends Container {
 
     previousRt.destroy(true)
     previousRtBack?.destroy(true)
-    previousTransitionFrom?.destroy(true)
-    previousTransitionTarget?.destroy(true)
   }
 
   private _createTarget(): RenderTexture {

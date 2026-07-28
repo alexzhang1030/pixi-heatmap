@@ -543,154 +543,10 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
       layer.update(stubRenderer)
     }
 
-    // The first replacement eases for 80 ms; the latest requested cell size
-    // submits immediately after that transition and lands on the next frame.
-    now.mockReturnValue(1_106)
-    layer.update(stubRenderer)
-    now.mockReturnValue(1_107)
+    now.mockReturnValue(1_059)
     layer.update(stubRenderer)
 
     expect(source._autoMaxSourceCount).toBe(1)
-
-    layer.destroy()
-    now.mockRestore()
-  })
-
-  it("eases each derived aggregation replacement across zoom frames", () => {
-    const now = vi.spyOn(performance, "now")
-
-    now.mockReturnValue(1_000)
-    const layer = new HeatmapLayer({
-      width: 200,
-      height: 200,
-      radius: 25,
-      maxIntensity: 1,
-      aggregation: true,
-      worker: false,
-      resolution: 1,
-    })
-    layer.setPoints([
-      { x: 4.6, y: 10, value: 1 },
-      { x: 8.9, y: 10, value: 1 },
-    ])
-    layer.update(stubRenderer)
-    layer.update(stubRenderer)
-
-    const state = layer as unknown as {
-      _colorize: { intensityMix: number }
-      _zoomAggregationTransitionActive: boolean
-      _zoomAggregationTransitionTargetRt: unknown
-    }
-
-    now.mockReturnValue(1_010)
-    layer.setZoom(1.2)
-    layer.update(stubRenderer)
-
-    now.mockReturnValue(1_011)
-    layer.update(stubRenderer)
-
-    expect(state._zoomAggregationTransitionActive).toBe(true)
-    expect(state._colorize.intensityMix).toBe(0)
-
-    now.mockReturnValue(1_051)
-    layer.update(stubRenderer)
-
-    expect(state._colorize.intensityMix).toBeGreaterThan(0)
-    expect(state._colorize.intensityMix).toBeLessThan(1)
-
-    now.mockReturnValue(1_092)
-    layer.update(stubRenderer)
-
-    expect(state._zoomAggregationTransitionActive).toBe(false)
-    expect(state._zoomAggregationTransitionTargetRt).toBeNull()
-    expect(state._colorize.intensityMix).toBe(1)
-
-    layer.destroy()
-    now.mockRestore()
-  })
-
-  it("eases derived aggregation replacements with decay enabled", () => {
-    const now = vi.spyOn(performance, "now")
-
-    now.mockReturnValue(1_000)
-    const layer = new HeatmapLayer({
-      width: 200,
-      height: 200,
-      radius: 25,
-      maxIntensity: 1,
-      aggregation: true,
-      worker: false,
-      resolution: 1,
-      decay: 0.02,
-    })
-    layer.setPoints([
-      { x: 4.6, y: 10, value: 1 },
-      { x: 8.9, y: 10, value: 1 },
-    ])
-    layer.update(stubRenderer)
-
-    const state = layer as unknown as {
-      _colorize: { intensityMix: number }
-      _zoomAggregationTransitionActive: boolean
-    }
-
-    now.mockReturnValue(1_010)
-    layer.setZoom(1.2)
-    layer.update(stubRenderer)
-
-    expect(state._zoomAggregationTransitionActive).toBe(true)
-    expect(state._colorize.intensityMix).toBe(0)
-
-    now.mockReturnValue(1_091)
-    layer.update(stubRenderer)
-
-    expect(state._zoomAggregationTransitionActive).toBe(false)
-    expect(state._colorize.intensityMix).toBe(1)
-
-    layer.destroy()
-    now.mockRestore()
-  })
-
-  it("releases an active zoom transition when targets resize", () => {
-    const now = vi.spyOn(performance, "now")
-
-    now.mockReturnValue(1_000)
-    const layer = new HeatmapLayer({
-      width: 200,
-      height: 200,
-      radius: 25,
-      maxIntensity: 1,
-      aggregation: true,
-      worker: false,
-      resolution: 1,
-    })
-    layer.setPoints([
-      { x: 4.6, y: 10, value: 1 },
-      { x: 8.9, y: 10, value: 1 },
-    ])
-    layer.update(stubRenderer)
-    layer.update(stubRenderer)
-
-    const state = layer as unknown as {
-      _colorize: { intensityMix: number }
-      _zoomAggregationTransitionActive: boolean
-      _zoomAggregationTransitionFromRt: unknown
-    }
-
-    now.mockReturnValue(1_010)
-    layer.setZoom(1.2)
-    layer.update(stubRenderer)
-    now.mockReturnValue(1_011)
-    layer.update(stubRenderer)
-
-    expect(state._zoomAggregationTransitionActive).toBe(true)
-
-    layer.resize(240, 180)
-
-    expect(state._zoomAggregationTransitionActive).toBe(false)
-    expect(state._zoomAggregationTransitionFromRt).toBeNull()
-    expect(state._colorize.intensityMix).toBe(1)
-    expect(() => layer.update(stubRenderer)).not.toThrow()
 
     layer.destroy()
     now.mockRestore()
@@ -728,9 +584,9 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     expect(state._autoMaxZoomPending).toBe(true)
 
-    now.mockReturnValue(1_091)
+    now.mockReturnValue(1_026)
     layer.update(stubRenderer)
-    now.mockReturnValue(1_092)
+    now.mockReturnValue(1_027)
     layer.update(stubRenderer)
 
     expect(state._autoMaxZoomPending).toBe(false)
@@ -772,12 +628,6 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     expect(layer.currentResolution).toBe(1)
 
     now.mockReturnValue(1_375)
-    layer.update(stubRenderer)
-    expect(layer.currentResolution).toBe(1)
-
-    now.mockReturnValue(1_430)
-    layer.update(stubRenderer)
-    now.mockReturnValue(1_455)
     layer.update(stubRenderer)
     expect(layer.currentResolution).toBe(0.85)
 
