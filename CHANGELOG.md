@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- Radius-derived aggregation now refreshes at frame cadence during continuous wheel zoom and converges on the final gesture frame.
+
 ## [0.2.0] - 2026-07-27
 
 ### Added

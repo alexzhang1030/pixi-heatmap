@@ -45,6 +45,7 @@ const UNORM8_HALF_STEP = 0.5 / 255
 const SYNC_RESULT_POOL_LIMIT = 4
 const SYNC_RESULT_MIN_POINTS = 1024
 const AUTO_MAX_SETTLE_MS = 150
+const ZOOM_AGGREGATION_INTERVAL_MS = 16
 const AUTO_MAX_SAMPLE_LIMIT = 128
 const AUTO_MAX_CALIBRATION_RADIUS_RATIO = 4
 const AUTO_MAX_TRANSITION_MS = 120
@@ -60,6 +61,8 @@ interface PendingResult {
   count: number
   append: boolean
   preserveAutoMaxSamples: boolean
+  /** Cell size used to build this result, for matching zoom refinements. */
+  aggregationCellSize: number
   /** store.count captured at submit time — the tail cursor this job covers. */
   end: number
   release: ReleaseFn | null
@@ -130,6 +133,8 @@ export class HeatmapLayer extends Container {
   private _autoMaxTransitionEndAt = 0
   private _aggregationZoomPending = false
   private _aggregationZoomDueAt = 0
+  /** Start time of the latest frame-cadenced zoom aggregation. */
+  private _lastZoomAggregationAt = Number.NEGATIVE_INFINITY
   private _preserveAutoMaxOnNextFullAggregation = false
   private _fullAggregationPending = false
   private _autoMaxSource = new Float32Array(0)
@@ -347,6 +352,7 @@ export class HeatmapLayer extends Container {
     this._autoMaxDueAt = 0
     this._aggregationZoomPending = false
     this._aggregationZoomDueAt = 0
+    this._lastZoomAggregationAt = Number.NEGATIVE_INFINITY
     this._preserveAutoMaxOnNextFullAggregation = false
     this._fullAggregationPending = false
     this._aggTailStart = 0
@@ -521,7 +527,7 @@ export class HeatmapLayer extends Container {
       this._store.count > 0 &&
       !this._store.dirty
     ) {
-      this._deferZoomAggregation(now + AUTO_MAX_SETTLE_MS)
+      this._deferZoomAggregation(now)
     }
     this._fullSplatNeeded = true
   }
@@ -959,6 +965,7 @@ export class HeatmapLayer extends Container {
       count: outCount,
       append: true,
       preserveAutoMaxSamples: false,
+      aggregationCellSize: this._options.aggregationCellSize,
       end: this._store.count,
       release: null,
     })
@@ -1122,6 +1129,7 @@ export class HeatmapLayer extends Container {
           count: outCount,
           append,
           preserveAutoMaxSamples,
+          aggregationCellSize,
           end,
           release: () => this._aggregator?.release(out.buffer as ArrayBuffer),
         })
@@ -1156,6 +1164,7 @@ export class HeatmapLayer extends Container {
       count: outCount,
       append,
       preserveAutoMaxSamples,
+      aggregationCellSize,
       end,
       release: () => this._releaseSyncResult(resultData),
     })
@@ -1255,8 +1264,6 @@ export class HeatmapLayer extends Container {
       )
       this._appendsSinceSync = false
       this._fullAggregationPending = false
-      this._aggregationZoomPending = false
-      this._aggregationZoomDueAt = 0
       this._preserveAutoMaxOnNextFullAggregation = false
       // Normalize against what is actually splatted: aggregation
       // concentrates cell weights at centroids, so the aggregated peak sits
@@ -1265,7 +1272,11 @@ export class HeatmapLayer extends Container {
       if (this._options.maxIntensity === "auto") {
         this._replaceAutoMaxSource(result.data, result.count)
         if (result.preserveAutoMaxSamples) {
-          this._updateZoomAutoMax()
+          if (
+            result.aggregationCellSize === this._options.aggregationCellSize
+          ) {
+            this._updateZoomAutoMax()
+          }
         } else {
           this._updateAutoMax(result.data, result.count)
         }
@@ -1365,22 +1376,37 @@ export class HeatmapLayer extends Container {
     this._autoMaxDueAt = Math.max(this._autoMaxDueAt, dueAt)
   }
 
-  private _deferZoomAggregation(dueAt: number): void {
-    this._epoch++
-    this._releasePending()
-    this._fullAggregationPending = false
+  private _deferZoomAggregation(now: number): void {
+    // The first zoom frame submits immediately. Continued input coalesces at
+    // frame cadence, and an in-flight result remains a useful intermediate
+    // LOD while the latest cell size waits behind it.
+    const dueAt = Math.max(
+      now,
+      this._lastZoomAggregationAt + ZOOM_AGGREGATION_INTERVAL_MS,
+    )
+
+    if (this._aggregationZoomPending) {
+      this._aggregationZoomDueAt = Math.min(this._aggregationZoomDueAt, dueAt)
+
+      return
+    }
+
     this._aggregationZoomPending = true
     this._aggregationZoomDueAt = dueAt
   }
 
   private _updateZoomAggregation(): void {
+    if (!this._options.aggregation || this._store.count === 0) {
+      this._aggregationZoomPending = false
+      this._aggregationZoomDueAt = 0
+
+      return
+    }
+    if (this._fullAggregationPending) return
+
     this._aggregationZoomPending = false
     this._aggregationZoomDueAt = 0
-    if (!this._options.aggregation || this._store.count === 0) return
-
-    this._epoch++
-    this._releasePending()
-    this._fullAggregationPending = false
+    this._lastZoomAggregationAt = performance.now()
     this._aggTailStart = 0
     this._appendsSinceSync = true
     this._preserveAutoMaxOnNextFullAggregation = true

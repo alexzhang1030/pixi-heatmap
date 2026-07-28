@@ -508,6 +508,93 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.destroy()
   })
 
+  it("refreshes derived aggregation during a sustained zoom gesture", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 25,
+      maxIntensity: "auto",
+      aggregation: true,
+      worker: false,
+      resolution: 1,
+    })
+    layer.setPoints([
+      { x: 4.6, y: 10, value: 1 },
+      { x: 8.9, y: 10, value: 1 },
+    ])
+    layer.update(stubRenderer)
+    layer.update(stubRenderer)
+
+    const source = layer as unknown as { _autoMaxSourceCount: number }
+
+    expect(source._autoMaxSourceCount).toBe(2)
+
+    for (const [time, zoom] of [
+      [1_010, 1.1],
+      [1_026, 1.2],
+      [1_042, 1.3],
+      [1_058, 1.4],
+    ] as const) {
+      now.mockReturnValue(time)
+      layer.setZoom(zoom)
+      layer.update(stubRenderer)
+    }
+
+    now.mockReturnValue(1_059)
+    layer.update(stubRenderer)
+
+    expect(source._autoMaxSourceCount).toBe(1)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("keeps final zoom refinement pending across an intermediate aggregation", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 25,
+      maxIntensity: "auto",
+      aggregation: true,
+      worker: false,
+      resolution: 1,
+    })
+    layer.setPoints([
+      { x: 4.6, y: 10, value: 1 },
+      { x: 8.9, y: 10, value: 1 },
+    ])
+    layer.update(stubRenderer)
+    layer.update(stubRenderer)
+
+    const state = layer as unknown as { _autoMaxZoomPending: boolean }
+
+    now.mockReturnValue(1_010)
+    layer.setZoom(1.1)
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_011)
+    layer.setZoom(1.2)
+    layer.update(stubRenderer)
+
+    expect(state._autoMaxZoomPending).toBe(true)
+
+    now.mockReturnValue(1_026)
+    layer.update(stubRenderer)
+    now.mockReturnValue(1_027)
+    layer.update(stubRenderer)
+
+    expect(state._autoMaxZoomPending).toBe(false)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
   it("defers adaptive resolution changes until zoom aggregation replacement is ready", () => {
     const now = vi.spyOn(performance, "now")
 
@@ -541,10 +628,6 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     expect(layer.currentResolution).toBe(1)
 
     now.mockReturnValue(1_375)
-    layer.update(stubRenderer)
-    expect(layer.currentResolution).toBe(1)
-
-    now.mockReturnValue(1_400)
     layer.update(stubRenderer)
     expect(layer.currentResolution).toBe(0.85)
 
