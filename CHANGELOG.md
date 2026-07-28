@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-07-28
+
 ### Changed
 
 - Point coordinates now require finite numbers; point values and raw weights require finite, non-negative numbers.
