@@ -2,10 +2,16 @@ import puppeteer from "puppeteer-core"
 
 import { CHROME } from "./lib/browser.mjs"
 
+const requestedBackend = process.argv[2] ?? "webgl"
+
+if (requestedBackend !== "webgl" && requestedBackend !== "webgpu") {
+  throw new Error(`unsupported backend: ${requestedBackend}`)
+}
+
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: "new",
-  args: ["--window-size=1280,1000"],
+  args: ["--enable-unsafe-webgpu", "--window-size=1280,1000"],
 })
 const page = await browser.newPage()
 const browserErrors = []
@@ -41,7 +47,7 @@ try {
     () => globalThis.__playground.heatmap.uid,
   )
 
-  await page.evaluate(() => {
+  await page.evaluate((backendName) => {
     const labels = document.querySelectorAll("#playground label")
 
     for (const label of labels) {
@@ -56,11 +62,19 @@ try {
         input.click()
       }
     }
-  })
+    const backend = [...document.querySelectorAll("#playground button")].find(
+      (button) => button.textContent?.trim().toLowerCase() === backendName,
+    )
+
+    if (backend instanceof HTMLButtonElement) backend.click()
+  }, requestedBackend)
   await page.waitForFunction(
-    (uid) => globalThis.__playground?.heatmap?.uid !== uid,
+    (uid, backendName) =>
+      globalThis.__playground?.heatmap?.uid !== uid &&
+      globalThis.__playground?.backend === backendName,
     { timeout: 60_000 },
     previousHeatmapUid,
+    requestedBackend,
   )
   await page.waitForFunction(
     () => {
@@ -83,6 +97,9 @@ try {
     const centerY = rect.top + rect.height / 2
     const read = (phase, index) => {
       const sourceCount = heatmap._autoMaxSourceCount
+      const transition =
+        heatmap._colorize?.resources?.colorizeUniforms?.uniforms
+          ?.uIntensityMix ?? 1
       const words = new Uint32Array(
         heatmap._autoMaxSource.buffer,
         heatmap._autoMaxSource.byteOffset,
@@ -101,11 +118,13 @@ try {
         cellSize: heatmap.aggregationCellSize,
         sourceCount,
         sourceHash,
+        transition,
         pending: heatmap._aggregationZoomPending,
         busy:
           heatmap._aggregationZoomPending ||
           heatmap._fullAggregationPending ||
-          heatmap._appendsSinceSync,
+          heatmap._appendsSinceSync ||
+          heatmap._zoomAggregationTransitionActive,
       }
     }
     const samples = [read("baseline", 0)]
@@ -134,16 +153,19 @@ try {
     const finalGestureSource = samples.at(-1)
     const finalFrameLatencyMs = performance.now() - finalWheelAt
     const settleDeadline = performance.now() + 2_000
+    let settleIndex = 14
 
     while (
       (heatmap._aggregationZoomPending ||
         heatmap._fullAggregationPending ||
-        heatmap._appendsSinceSync) &&
+        heatmap._appendsSinceSync ||
+        heatmap._zoomAggregationTransitionActive) &&
       performance.now() < settleDeadline
     ) {
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await new Promise((resolve) => setTimeout(resolve, 16))
+      samples.push(read("settling", settleIndex++))
     }
-    samples.push(read("settled", 14))
+    samples.push(read("settled", settleIndex))
 
     return {
       samples,
@@ -151,6 +173,7 @@ try {
       finalGestureSource,
       settledSource: samples.at(-1),
       finalFrameLatencyMs,
+      backend: globalThis.__playground.backend,
       aggregator: heatmap._aggregator?.constructor?.name ?? null,
     }
   })
@@ -163,23 +186,44 @@ try {
       .map((sample) => `${sample.sourceCount}:${sample.sourceHash}`),
   )
   const initialSourceKey = `${report.initialSource.sourceCount}:${report.initialSource.sourceHash}`
-  const finalGestureSourceKey = `${report.finalGestureSource.sourceCount}:${report.finalGestureSource.sourceHash}`
-  const settledSourceKey = `${report.settledSource.sourceCount}:${report.settledSource.sourceHash}`
   const changedDuringGesture =
     gestureSources.size > 1 || !gestureSources.has(initialSourceKey)
-  const changedAfterGesture = settledSourceKey !== finalGestureSourceKey
+  const replacements = report.samples.slice(1).filter((sample, index) => {
+    const previous = report.samples[index]
+
+    return (
+      sample.sourceCount !== previous.sourceCount ||
+      sample.sourceHash !== previous.sourceHash
+    )
+  })
+  const abruptReplacement = replacements.find(
+    (sample) => sample.transition >= 0.95,
+  )
 
   if (report.aggregator !== "WorkerAggregator") {
     throw new Error(`unexpected aggregation path: ${report.aggregator}`)
   }
+  if (report.backend !== requestedBackend) {
+    throw new Error(`unexpected backend: ${report.backend}`)
+  }
   if (!changedDuringGesture) {
     throw new Error("aggregation source stayed fixed throughout the gesture")
   }
-  if (changedAfterGesture) {
-    throw new Error("aggregation source changed after scrolling settled")
+  if (replacements.length === 0) {
+    throw new Error("aggregation source never changed")
+  }
+  if (abruptReplacement) {
+    throw new Error(
+      `aggregation source changed at full intensity during ${abruptReplacement.phase} sample ${abruptReplacement.index}`,
+    )
   }
   if (report.settledSource.busy) {
     throw new Error("aggregation remained busy after the settle deadline")
+  }
+  if (report.settledSource.transition !== 1) {
+    throw new Error(
+      `aggregation transition did not settle: ${report.settledSource.transition}`,
+    )
   }
   if (browserErrors.length > 0) {
     throw new Error(`browser errors: ${browserErrors.join(" | ")}`)
