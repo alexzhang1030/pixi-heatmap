@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   aggregatePoints,
+  aggregatePointsContinuous,
   createAggregationScratch,
   estimateMaxIntensity,
 } from "../src/data/aggregate"
@@ -14,7 +15,75 @@ function totalWeight(data: Float32Array, count: number): number {
   return sum
 }
 
+function densityAt(
+  data: Float32Array,
+  count: number,
+  x: number,
+  y: number,
+  radius: number,
+): number {
+  let density = 0
+
+  for (let index = 0; index < count; index++) {
+    const offset = index * 3
+    const distanceX = (x - data[offset]!) / radius
+    const distanceY = (y - data[offset + 1]!) / radius
+    const kernel = Math.max(
+      0,
+      1 - distanceX * distanceX - distanceY * distanceY,
+    )
+
+    density += kernel * kernel * data[offset + 2]!
+  }
+
+  return density
+}
+
 describe("aggregatePoints", () => {
+  it("keeps the rendered density continuous across a cell boundary", () => {
+    const repeats = 100
+    const input = new Float32Array(repeats * 2 * 3)
+
+    for (let index = 0; index < repeats; index++) {
+      input.set([1.8, 4, 1, 9, 4, 1], index * 6)
+    }
+    const before = new Float32Array(input.length)
+    const after = new Float32Array(input.length)
+    const beforeCount = aggregatePointsContinuous(
+      input,
+      repeats * 2,
+      9.00009,
+      before,
+      createAggregationScratch(),
+      { width: 20, height: 10 },
+    )
+    const afterCount = aggregatePointsContinuous(
+      input,
+      repeats * 2,
+      9,
+      after,
+      createAggregationScratch(),
+      { width: 20, height: 10 },
+    )
+    let maxDensityDelta = 0
+
+    for (let x = 0; x <= 20; x += 0.25) {
+      maxDensityDelta = Math.max(
+        maxDensityDelta,
+        Math.abs(
+          densityAt(before, beforeCount, x, 4, 36) -
+            densityAt(after, afterCount, x, 4, 36),
+        ),
+      )
+    }
+
+    expect(totalWeight(before, beforeCount)).toBeCloseTo(repeats * 2, 3)
+    expect(totalWeight(after, afterCount)).toBeCloseTo(repeats * 2, 3)
+    expect(beforeCount).toBeLessThan(repeats * 2)
+    expect(afterCount).toBeLessThan(repeats * 2)
+    expect(maxDensityDelta).toBeLessThan(0.01)
+  })
+
   it("normalizes custom scratch sizes to a power of two", () => {
     const scratch = createAggregationScratch(3)
 

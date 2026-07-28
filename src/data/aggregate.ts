@@ -108,6 +108,46 @@ function getDenseLayout(
   return { minCellX, minCellY, columns, rows, cells }
 }
 
+function getContinuousDenseLayout(
+  bounds: AggregationBounds | undefined,
+  cellSize: number,
+  count: number,
+): DenseLayout | null {
+  if (
+    !bounds ||
+    count <= 0 ||
+    !Number.isFinite(cellSize) ||
+    cellSize <= 0 ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width < 0 ||
+    bounds.height < 0
+  ) {
+    return null
+  }
+
+  const minX = bounds.minX ?? 0
+  const minY = bounds.minY ?? 0
+  const minCellX = Math.floor(minX / cellSize - 0.5)
+  const minCellY = Math.floor(minY / cellSize - 0.5)
+  const maxCellX = Math.floor((minX + bounds.width) / cellSize - 0.5) + 1
+  const maxCellY = Math.floor((minY + bounds.height) / cellSize - 0.5) + 1
+  const columns = maxCellX - minCellX + 1
+  const rows = maxCellY - minCellY + 1
+  const cells = columns * rows
+
+  if (
+    !Number.isSafeInteger(cells) ||
+    cells <= 0 ||
+    cells > MAX_DENSE_CELLS ||
+    cells > Math.max(4096, count * MAX_DENSE_CELLS_PER_POINT)
+  ) {
+    return null
+  }
+
+  return { minCellX, minCellY, columns, rows, cells }
+}
+
 function ensureDenseCapacity(scratch: AggregationScratch, cells: number): void {
   if (scratch.denseSlot.length >= cells) return
 
@@ -189,6 +229,106 @@ export function aggregatePoints(
   }
 
   return aggregatePointsHash(data, count, cellSize, out, scratch)
+}
+
+/**
+ * Distributes each point over the four surrounding grid nodes with bilinear
+ * weights. Node weights and positions evolve continuously as cell size
+ * changes, while total input weight is conserved. Sparse layouts that would
+ * expand the point count retain the raw points.
+ */
+export function aggregatePointsContinuous(
+  data: Float32Array,
+  count: number,
+  cellSize: number,
+  out: Float32Array,
+  scratch: AggregationScratch,
+  bounds?: AggregationBounds,
+): number {
+  const layout = getContinuousDenseLayout(bounds, cellSize, count)
+
+  if (!layout) return copyRawPoints(data, count, out)
+
+  ensureDenseCapacity(scratch, layout.cells)
+
+  const weights = scratch.denseSum
+
+  weights.fill(0, 0, layout.cells)
+
+  const invCell = 1 / cellSize
+
+  for (let index = 0; index < count; index++) {
+    const offset = index * 3
+    const x = data[offset]!
+    const y = data[offset + 1]!
+    const weight = data[offset + 2]!
+    const continuousX = x * invCell - 0.5
+    const continuousY = y * invCell - 0.5
+    const cellX = Math.floor(continuousX)
+    const cellY = Math.floor(continuousY)
+    const gridX = cellX - layout.minCellX
+    const gridY = cellY - layout.minCellY
+
+    if (
+      gridX < 0 ||
+      gridX + 1 >= layout.columns ||
+      gridY < 0 ||
+      gridY + 1 >= layout.rows
+    ) {
+      return copyRawPoints(data, count, out)
+    }
+
+    const fractionX = continuousX - cellX
+    const fractionY = continuousY - cellY
+    const topLeft = gridY * layout.columns + gridX
+
+    weights[topLeft] =
+      weights[topLeft]! + weight * (1 - fractionX) * (1 - fractionY)
+    weights[topLeft + 1] =
+      weights[topLeft + 1]! + weight * fractionX * (1 - fractionY)
+    weights[topLeft + layout.columns] =
+      weights[topLeft + layout.columns]! + weight * (1 - fractionX) * fractionY
+    weights[topLeft + layout.columns + 1] =
+      weights[topLeft + layout.columns + 1]! + weight * fractionX * fractionY
+  }
+
+  let outCount = 0
+
+  for (let index = 0; index < layout.cells; index++) {
+    if (weights[index] !== 0) outCount++
+  }
+  if (outCount > Math.floor(out.length / 3)) {
+    return copyRawPoints(data, count, out)
+  }
+
+  let outputIndex = 0
+
+  for (let index = 0; index < layout.cells; index++) {
+    const weight = weights[index]!
+
+    if (weight === 0) continue
+
+    const row = Math.floor(index / layout.columns)
+    const column = index - row * layout.columns
+    const offset = outputIndex * 3
+
+    out[offset] = (layout.minCellX + column + 0.5) * cellSize
+    out[offset + 1] = (layout.minCellY + row + 0.5) * cellSize
+    out[offset + 2] = weight
+    outputIndex++
+  }
+
+  return outCount
+}
+
+function copyRawPoints(
+  data: Float32Array,
+  count: number,
+  out: Float32Array,
+): number {
+  out.set(data.subarray(0, count * 3))
+
+  return count
 }
 
 function aggregatePointsDense(
