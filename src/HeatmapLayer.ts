@@ -11,6 +11,7 @@ import { AdaptiveResolution } from "./adaptive"
 import { ColorizeMesh } from "./ColorizeMesh"
 import {
   aggregatePoints,
+  aggregatePointsContinuous,
   createAggregationScratch,
   estimateMaxIntensity,
 } from "./data/aggregate"
@@ -28,6 +29,7 @@ import {
 import { ensureWebgpuPipelineFormats } from "./webgpu-pipeline-format"
 
 import type { AggregationBounds, AggregationScratch } from "./data/aggregate"
+import type { AggregationStrategy } from "./data/worker/protocol"
 import type {
   HeatmapGradient,
   HeatmapLayerOptions,
@@ -47,9 +49,10 @@ const SYNC_RESULT_MIN_POINTS = 1024
 const AUTO_MAX_SETTLE_MS = 150
 const ZOOM_AGGREGATION_INTERVAL_MS = 16
 const AUTO_MAX_SAMPLE_LIMIT = 128
-const AUTO_MAX_CALIBRATION_RADIUS_RATIO = 4
+const AUTO_MAX_CALIBRATION_RADIUS_RATIOS = [0.25, 0.5, 2, 4] as const
 const AUTO_MAX_TRANSITION_MS = 120
-const AUTO_MAX_TRANSITION_RATIO = 2
+const AUTO_MAX_TRANSITION_EPSILON = 0.001
+const RADIUS_FOLLOWING_RAW_POINT_LIMIT = 16_384
 
 interface AutoMaxSample {
   radius: number
@@ -525,7 +528,8 @@ export class HeatmapLayer extends Container {
       aggregationCellChanged &&
       this._options.aggregation &&
       this._store.count > 0 &&
-      !this._store.dirty
+      !this._store.dirty &&
+      this._aggregationStrategy() !== "raw"
     ) {
       this._deferZoomAggregation(now)
     }
@@ -548,7 +552,8 @@ export class HeatmapLayer extends Container {
   /**
    * The auto max comes from the hottest kernel-weighted neighborhood, and
    * its growth rate reflects the dataset's spatial dimension. Each data
-   * refresh seeds exact samples at the current radius and 4x that radius.
+   * refresh seeds exact samples at quarter, half, current, double, and
+   * quadruple radii.
    * Unseen radii use bounded log-log interpolation or extrapolation, followed
    * by a debounced refined sample. Cached radii restore their exact domain
    * immediately. The strongest splat and total positive weight form physical
@@ -951,13 +956,10 @@ export class HeatmapLayer extends Container {
 
     this._ensureAggregationOutput(count)
 
-    const outCount = aggregatePoints(
+    const outCount = this._aggregatePoints(
       this._store.data.subarray(dirtyMin * 3),
       count,
-      this._options.aggregationCellSize,
       this._aggOut,
-      this._scratch,
-      this._aggregationBounds,
     )
 
     this._pendingSplats.push({
@@ -994,14 +996,7 @@ export class HeatmapLayer extends Container {
 
     if (this._options.aggregation && count > 0) {
       this._ensureAggregationOutput(count)
-      count = aggregatePoints(
-        data,
-        count,
-        this._options.aggregationCellSize,
-        this._aggOut,
-        this._scratch,
-        this._aggregationBounds,
-      )
+      count = this._aggregatePoints(data, count, this._aggOut)
       data = this._aggOut
       if (this._options.maxIntensity === "auto") {
         this._replaceAutoMaxSource(data, count)
@@ -1040,8 +1035,11 @@ export class HeatmapLayer extends Container {
   }
 
   private _ensureAggregationOutput(count: number): void {
-    if (this._aggOut.length < count * 3) {
-      this._aggOut = new Float32Array(count * 3)
+    const outputCount =
+      this._aggregationStrategy() === "continuous" ? count * 2 : count
+
+    if (this._aggOut.length < outputCount * 3) {
+      this._aggOut = new Float32Array(outputCount * 3)
     }
   }
 
@@ -1103,6 +1101,7 @@ export class HeatmapLayer extends Container {
           data: this._store.data.subarray(jobStart * 3, (jobStart + count) * 3),
           count,
           cellSize: aggregationCellSize,
+          strategy: this._aggregationStrategy(),
           width: this._options.width,
           height: this._options.height,
           end: this._store.count,
@@ -1142,13 +1141,10 @@ export class HeatmapLayer extends Container {
 
     this._ensureAggregationOutput(count)
 
-    const outCount = aggregatePoints(
+    const outCount = this._aggregatePoints(
       this._store.data.subarray(start * 3),
       count,
-      aggregationCellSize,
       this._aggOut,
-      this._scratch,
-      this._aggregationBounds,
     )
 
     const end = this._store.count
@@ -1197,6 +1193,39 @@ export class HeatmapLayer extends Container {
     while (capacity < count) capacity *= 2
 
     return new Float32Array(capacity * 3)
+  }
+
+  private _aggregatePoints(
+    data: Float32Array,
+    count: number,
+    out: Float32Array,
+  ): number {
+    const strategy = this._aggregationStrategy()
+
+    if (strategy === "raw") {
+      out.set(data.subarray(0, count * 3))
+
+      return count
+    }
+    const aggregate =
+      strategy === "continuous" ? aggregatePointsContinuous : aggregatePoints
+
+    return aggregate(
+      data,
+      count,
+      this._options.aggregationCellSize,
+      out,
+      this._scratch,
+      this._aggregationBounds,
+    )
+  }
+
+  private _aggregationStrategy(): AggregationStrategy {
+    if (!this._aggregationCellSizeFollowsRadius) return "centroid"
+
+    return this._store.count <= RADIUS_FOLLOWING_RAW_POINT_LIMIT
+      ? "raw"
+      : "continuous"
   }
 
   private _releaseSyncResult(result: Float32Array): void {
@@ -1619,19 +1648,21 @@ export class HeatmapLayer extends Container {
   }
 
   private _cacheAutoMaxCalibration(data: Float32Array, count: number): void {
-    const radius = this._autoMaxAnchorRadius * AUTO_MAX_CALIBRATION_RADIUS_RATIO
-    const value = Math.max(
-      this._autoMaxFloor,
-      estimateMaxIntensity(
-        data,
-        count,
-        radius,
-        this._scratch,
-        this._aggregationBounds,
-      ),
-    )
+    for (const ratio of AUTO_MAX_CALIBRATION_RADIUS_RATIOS) {
+      const radius = this._autoMaxAnchorRadius * ratio
+      const value = Math.max(
+        this._autoMaxFloor,
+        estimateMaxIntensity(
+          data,
+          count,
+          radius,
+          this._scratch,
+          this._aggregationBounds,
+        ),
+      )
 
-    this._cacheAutoMaxSample(radius, value)
+      this._cacheAutoMaxSample(radius, value)
+    }
   }
 
   private _clearAutoMaxSamples(preserveCeiling = false): void {
@@ -1646,11 +1677,14 @@ export class HeatmapLayer extends Container {
 
   private _transitionMaxIntensity(value: number): void {
     const target = Math.max(1e-6, value)
-    const ratio =
-      Math.max(this._maxIntensity, target) /
-      Math.min(this._maxIntensity, target)
+    const relativeDifference =
+      Math.abs(this._maxIntensity - target) /
+      Math.max(this._maxIntensity, target)
 
-    if (this._format === "rgba8unorm" || ratio < AUTO_MAX_TRANSITION_RATIO) {
+    if (
+      this._format === "rgba8unorm" ||
+      relativeDifference <= AUTO_MAX_TRANSITION_EPSILON
+    ) {
       this._applyMaxIntensity(target)
 
       return

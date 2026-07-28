@@ -41,9 +41,10 @@ export interface HeatmapLayerOptions {
    */
   resolution?: number | "adaptive"
   /**
-   * Spatial-hash aggregation of nearby points before splatting (sum of
-   * weights at the weighted centroid). Visually lossless while the cell size
-   * is much smaller than the radius. Default true.
+   * Pre-aggregation of nearby points before splatting. Radius-following
+   * datasets up to 16,384 points retain raw splats; larger datasets use a
+   * continuous bilinear grid. An explicit cell size uses weighted centroids.
+   * Default true.
    */
   aggregation?: boolean
   /** Aggregation grid cell size in px. Default radius / 4. */

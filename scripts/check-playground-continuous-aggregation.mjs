@@ -2,6 +2,17 @@ import puppeteer from "puppeteer-core"
 
 import { CHROME } from "./lib/browser.mjs"
 
+const wheelSteps = Number.parseInt(process.argv[2] ?? "12", 10)
+const compactOutput = process.argv[3] === "compact"
+const requestedPointCount = Number.parseInt(process.argv[4] ?? "12247", 10)
+
+if (!Number.isSafeInteger(wheelSteps) || wheelSteps <= 0) {
+  throw new Error(`invalid wheel step count: ${process.argv[2]}`)
+}
+if (!Number.isSafeInteger(requestedPointCount) || requestedPointCount <= 0) {
+  throw new Error(`invalid point count: ${process.argv[4]}`)
+}
+
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: "new",
@@ -58,29 +69,40 @@ try {
     }
   })
   await page.waitForFunction(
-    (uid) => globalThis.__playground?.heatmap?.uid !== uid,
+    (uid) => {
+      const playground = globalThis.__playground
+
+      return Boolean(playground?.heatmap && playground.heatmap.uid !== uid)
+    },
     { timeout: 60_000 },
     previousHeatmapUid,
   )
+  await page.evaluate((count) => {
+    globalThis.__playground.setPointCount(count)
+  }, requestedPointCount)
   await page.waitForFunction(
-    () => {
+    (count) => {
       const heatmap = globalThis.__playground?.heatmap
 
       return (
+        heatmap?._store.count === count &&
         heatmap?._aggTailStart > 0 &&
         heatmap?._autoMaxSourceCount > 0 &&
         heatmap?._aggregationZoomPending === false
       )
     },
     { timeout: 60_000 },
+    requestedPointCount,
   )
 
-  const report = await page.evaluate(async () => {
+  const report = await page.evaluate(async (steps) => {
     const heatmap = globalThis.__playground.heatmap
     const canvas = globalThis.__playground.app.canvas
     const rect = canvas.getBoundingClientRect()
     const centerX = rect.left + rect.width / 2
     const centerY = rect.top + rect.height / 2
+    const nextFrame = () =>
+      new Promise((resolve) => requestAnimationFrame(resolve))
     const read = (phase, index) => {
       const sourceCount = heatmap._autoMaxSourceCount
       const words = new Uint32Array(
@@ -99,6 +121,7 @@ try {
         index,
         zoom: heatmap.zoom,
         cellSize: heatmap.aggregationCellSize,
+        maxIntensity: heatmap.maxIntensity,
         sourceCount,
         sourceHash,
         pending: heatmap._aggregationZoomPending,
@@ -106,11 +129,13 @@ try {
           heatmap._aggregationZoomPending ||
           heatmap._fullAggregationPending ||
           heatmap._appendsSinceSync,
+        normalizing:
+          heatmap._autoMaxZoomPending || heatmap._autoMaxTransitionEndAt > 0,
       }
     }
     const samples = [read("baseline", 0)]
 
-    for (let index = 1; index <= 12; index++) {
+    for (let index = 1; index <= steps; index++) {
       canvas.dispatchEvent(
         new WheelEvent("wheel", {
           deltaY: -25,
@@ -130,20 +155,24 @@ try {
     await new Promise((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(resolve)),
     )
-    samples.push(read("final-frame", 13))
+    samples.push(read("final-frame", steps + 1))
     const finalGestureSource = samples.at(-1)
     const finalFrameLatencyMs = performance.now() - finalWheelAt
     const settleDeadline = performance.now() + 2_000
+    let settleIndex = steps + 2
 
     while (
       (heatmap._aggregationZoomPending ||
         heatmap._fullAggregationPending ||
-        heatmap._appendsSinceSync) &&
+        heatmap._appendsSinceSync ||
+        heatmap._autoMaxZoomPending ||
+        heatmap._autoMaxTransitionEndAt > 0) &&
       performance.now() < settleDeadline
     ) {
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await nextFrame()
+      samples.push(read("settling", settleIndex++))
     }
-    samples.push(read("settled", 14))
+    samples.push(read("settled", settleIndex))
 
     return {
       samples,
@@ -153,9 +182,38 @@ try {
       finalFrameLatencyMs,
       aggregator: heatmap._aggregator?.constructor?.name ?? null,
     }
-  })
+  }, wheelSteps)
 
-  console.log(JSON.stringify(report, null, 2))
+  console.log(
+    JSON.stringify(
+      compactOutput
+        ? {
+            samples: report.samples.map(
+              ({
+                phase,
+                index,
+                zoom,
+                cellSize,
+                maxIntensity,
+                sourceCount,
+              }) => ({
+                phase,
+                index,
+                zoom,
+                cellSize,
+                maxIntensity,
+                sourceCount,
+              }),
+            ),
+            finalFrameLatencyMs: report.finalFrameLatencyMs,
+            aggregator: report.aggregator,
+            requestedPointCount,
+          }
+        : report,
+      null,
+      2,
+    ),
+  )
 
   const gestureSources = new Set(
     report.samples
@@ -168,11 +226,34 @@ try {
   const changedDuringGesture =
     gestureSources.size > 1 || !gestureSources.has(initialSourceKey)
   const changedAfterGesture = settledSourceKey !== finalGestureSourceKey
+  const rawStrategy = requestedPointCount <= 16_384
+  const settlingMaxima = report.samples
+    .filter((sample) => sample.phase === "settling")
+    .map((sample) => sample.maxIntensity)
+  const initialMax = report.finalGestureSource.maxIntensity
+  const settledMax = report.settledSource.maxIntensity
+  const normalizationDirection = Math.sign(settledMax - initialMax)
+  const normalizationRatio =
+    Math.max(initialMax, settledMax) / Math.min(initialMax, settledMax)
 
   if (report.aggregator !== "WorkerAggregator") {
     throw new Error(`unexpected aggregation path: ${report.aggregator}`)
   }
-  if (!changedDuringGesture) {
+  if (rawStrategy && changedDuringGesture) {
+    throw new Error("raw zoom source changed during the gesture")
+  }
+  if (
+    rawStrategy &&
+    report.samples.some(
+      (sample) =>
+        sample.sourceCount !== requestedPointCount ||
+        sample.pending ||
+        sample.busy,
+    )
+  ) {
+    throw new Error("raw zoom path scheduled aggregation work")
+  }
+  if (!rawStrategy && !changedDuringGesture) {
     throw new Error("aggregation source stayed fixed throughout the gesture")
   }
   if (changedAfterGesture) {
@@ -180,6 +261,26 @@ try {
   }
   if (report.settledSource.busy) {
     throw new Error("aggregation remained busy after the settle deadline")
+  }
+  if (report.settledSource.normalizing) {
+    throw new Error("normalization remained busy after the settle deadline")
+  }
+  if (
+    rawStrategy &&
+    settlingMaxima.some(
+      (value, index) =>
+        index > 0 &&
+        Math.sign(value - settlingMaxima[index - 1]) !==
+          normalizationDirection &&
+        value !== settlingMaxima[index - 1],
+    )
+  ) {
+    throw new Error("normalization correction changed direction")
+  }
+  if (rawStrategy && normalizationRatio > 1.1) {
+    throw new Error(
+      `zoom normalization correction exceeded budget: ${normalizationRatio}`,
+    )
   }
   if (browserErrors.length > 0) {
     throw new Error(`browser errors: ${browserErrors.join(" | ")}`)

@@ -37,6 +37,7 @@ interface DenseLayout {
 
 const MAX_DENSE_CELLS = 4 * 1024 * 1024
 const MAX_DENSE_CELLS_PER_POINT = 24
+const CONTINUOUS_RAW_BLEND_START = 0.75
 
 function nextPowerOfTwo(value: number): number {
   const target = Math.max(1, Math.ceil(value))
@@ -234,8 +235,9 @@ export function aggregatePoints(
 /**
  * Distributes each point over the four surrounding grid nodes with bilinear
  * weights. Node weights and positions evolve continuously as cell size
- * changes, while total input weight is conserved. Sparse layouts that would
- * expand the point count retain the raw points.
+ * changes, while total input weight is conserved. As compression approaches
+ * 1:1, the same accumulation field eases from grid nodes to raw points.
+ * Capacity for up to twice the input count preserves that transition.
  */
 export function aggregatePointsContinuous(
   data: Float32Array,
@@ -247,7 +249,7 @@ export function aggregatePointsContinuous(
 ): number {
   const layout = getContinuousDenseLayout(bounds, cellSize, count)
 
-  if (!layout) return copyRawPoints(data, count, out)
+  if (!layout || !bounds) return copyRawPoints(data, count, out)
 
   ensureDenseCapacity(scratch, layout.cells)
 
@@ -292,16 +294,35 @@ export function aggregatePointsContinuous(
       weights[topLeft + layout.columns + 1]! + weight * fractionX * fractionY
   }
 
-  let outCount = 0
+  let gridNodeCount = 0
 
   for (let index = 0; index < layout.cells; index++) {
-    if (weights[index] !== 0) outCount++
+    if (weights[index] !== 0) gridNodeCount++
   }
+  const compressionRatio =
+    ((bounds.width / cellSize + 2) * (bounds.height / cellSize + 2)) / count
+  const blendProgress = Math.min(
+    1,
+    Math.max(
+      0,
+      (compressionRatio - CONTINUOUS_RAW_BLEND_START) /
+        (1 - CONTINUOUS_RAW_BLEND_START),
+    ),
+  )
+  const rawMix = blendProgress * blendProgress * (3 - 2 * blendProgress)
+
+  if (rawMix >= 1) {
+    return copyRawPoints(data, count, out)
+  }
+  const includeRaw = rawMix > 0
+  const outCount = gridNodeCount + (includeRaw ? count : 0)
+
   if (outCount > Math.floor(out.length / 3)) {
     return copyRawPoints(data, count, out)
   }
 
   let outputIndex = 0
+  const gridMix = 1 - rawMix
 
   for (let index = 0; index < layout.cells; index++) {
     const weight = weights[index]!
@@ -314,8 +335,20 @@ export function aggregatePointsContinuous(
 
     out[offset] = (layout.minCellX + column + 0.5) * cellSize
     out[offset + 1] = (layout.minCellY + row + 0.5) * cellSize
-    out[offset + 2] = weight
+    out[offset + 2] = weight * gridMix
     outputIndex++
+  }
+
+  if (includeRaw) {
+    for (let index = 0; index < count; index++) {
+      const inputOffset = index * 3
+      const outputOffset = outputIndex * 3
+
+      out[outputOffset] = data[inputOffset]!
+      out[outputOffset + 1] = data[inputOffset + 1]!
+      out[outputOffset + 2] = data[inputOffset + 2]! * rawMix
+      outputIndex++
+    }
   }
 
   return outCount

@@ -358,7 +358,7 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
             Accumulation buffer scale; <code class="font-mono text-[13px]">'adaptive'</code> lowers it under load to hold frame rate.
           </ApiEntry>
           <ApiEntry name="aggregation" type="boolean" default-value="true">
-            Pre-aggregate nearby points before rasterization.
+            Keep smaller radius-following datasets as raw splats, then use a continuous bilinear grid under larger loads.
           </ApiEntry>
           <ApiEntry name="worker" type="boolean | 'auto'" default-value="'auto'">
             Offload aggregation to a Web Worker; <code class="font-mono text-[13px]">'auto'</code> enables it for large datasets.

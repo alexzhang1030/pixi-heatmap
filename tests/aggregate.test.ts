@@ -84,6 +84,49 @@ describe("aggregatePoints", () => {
     expect(maxDensityDelta).toBeLessThan(0.01)
   })
 
+  it("retains raw points when continuous grid nodes stop compressing", () => {
+    const input = new Float32Array([
+      1.8, 4, 1, 9, 4, 1, 1.8, 4, 1, 9, 4, 1, 1.8, 4, 1, 9, 4, 1,
+    ])
+    const out = new Float32Array(input.length * 2)
+    const count = aggregatePointsContinuous(
+      input,
+      6,
+      9,
+      out,
+      createAggregationScratch(),
+      { width: 20, height: 10 },
+    )
+
+    expect(count).toBe(6)
+    expect(Array.from(out.subarray(0, count * 3))).toEqual(Array.from(input))
+  })
+
+  it("conserves weight while continuous aggregation blends into raw points", () => {
+    const count = 100
+    const input = new Float32Array(count * 3)
+
+    for (let index = 0; index < count; index++) {
+      input.set(
+        [(index % 10) * 6.5 + 3, Math.floor(index / 10) * 6.5 + 3, 1],
+        index * 3,
+      )
+    }
+    const out = new Float32Array(input.length * 2)
+    const outCount = aggregatePointsContinuous(
+      input,
+      count,
+      10,
+      out,
+      createAggregationScratch(),
+      { width: 69.5, height: 69.5 },
+    )
+
+    expect(outCount).toBeGreaterThan(count)
+    expect(outCount).toBeLessThanOrEqual(count * 2)
+    expect(totalWeight(out, outCount)).toBeCloseTo(count, 4)
+  })
+
   it("normalizes custom scratch sizes to a power of two", () => {
     const scratch = createAggregationScratch(3)
 

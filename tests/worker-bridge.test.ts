@@ -29,9 +29,9 @@ class FakeWorker {
     listener: FakeWorkerListener,
   ): void {
     if (type === "message") {
-      this._messageListener = listener as FakeMessageListener
+      this._messageListener = (listener as FakeMessageListener)
     } else {
-      this._errorListener = listener as FakeErrorListener
+      this._errorListener = (listener as FakeErrorListener)
     }
   }
 
@@ -67,6 +67,7 @@ function makeJob(end: number, epoch = 0): AggregateJobInput {
     data: new Float32Array(end * 3).fill(1),
     count: end,
     cellSize: 8,
+    strategy: "centroid",
     width: 100,
     height: 100,
     end,
@@ -75,6 +76,23 @@ function makeJob(end: number, epoch = 0): AggregateJobInput {
 }
 
 describe("WorkerAggregator", () => {
+  it("provides continuous jobs with a two-source output buffer", () => {
+    const worker = new FakeWorker()
+    const aggregator = new WorkerAggregator(worker as unknown as Worker)
+
+    aggregator.submit(
+      () => ({ ...makeJob(3), strategy: "continuous" }),
+      () => {},
+    )
+
+    expect(worker.jobs[0]?.out.byteLength).toBe(
+      (worker.jobs[0]?.points.byteLength ?? 0) * 2,
+    )
+
+    worker.answerNext()
+    aggregator.dispose()
+  })
+
   it("delivers a result to the callback of the job that produced it", () => {
     const worker = new FakeWorker()
     const agg = new WorkerAggregator(worker as unknown as Worker)

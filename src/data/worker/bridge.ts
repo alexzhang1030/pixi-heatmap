@@ -1,4 +1,8 @@
-import type { AggregateJob, AggregateResult } from "./protocol"
+import type {
+  AggregateJob,
+  AggregateResult,
+  AggregationStrategy,
+} from "./protocol"
 
 /**
  * Self-contained aggregation job input, produced by the job factory at send
@@ -13,6 +17,7 @@ export interface AggregateJobInput {
   data: Float32Array
   count: number
   cellSize: number
+  strategy: AggregationStrategy
   width: number
   height: number
   /** store.count covered by this job — the tail cursor it advances to. */
@@ -116,9 +121,11 @@ export class WorkerAggregator {
     // sends immediately.
     if (!job || job.count <= 0) return
 
-    const byteLength = job.count * 3 * 4
-    const pointsBuffer = this._take(byteLength)
-    const outBuffer = this._take(byteLength)
+    const pointsByteLength = job.count * 3 * 4
+    const outputByteLength =
+      job.count * 3 * 4 * (job.strategy === "continuous" ? 2 : 1)
+    const pointsBuffer = this._take(pointsByteLength)
+    const outBuffer = this._take(outputByteLength)
 
     new Float32Array(pointsBuffer).set(job.data.subarray(0, job.count * 3))
     this._inflight = { onDone, end: job.end, epoch: job.epoch }
@@ -130,6 +137,7 @@ export class WorkerAggregator {
       out: outBuffer,
       count: job.count,
       cellSize: job.cellSize,
+      strategy: job.strategy,
       width: job.width,
       height: job.height,
     }

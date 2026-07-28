@@ -28,6 +28,11 @@ interface TestPoint {
   value: number
 }
 
+interface AutoMaxSampleState {
+  radius: number
+  value: number
+}
+
 // Pixi only writes worldTransform during a real render pass, so the tests
 // set it directly for an unparented layer. Parented layers compute the current
 // global transform so a parent scale change reaches the same prerender frame.
@@ -188,8 +193,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     expect(maxAtZoom1).toBeCloseTo(1.94281472, 8)
     expect(maxAfterSettle).toBeCloseTo(1.77623552, 8)
-    expect(maxDuringZoom).toBeGreaterThan(maxAfterSettle)
-    expect(maxDuringZoom / maxAfterSettle).toBeLessThan(1.1)
+    expect(maxDuringZoom).toBeCloseTo(maxAfterSettle, 8)
 
     now.mockReturnValue(1_170)
     setWorldTransform(layer, 1)
@@ -235,8 +239,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     // weight 2. The refined shader-kernel peak at radius 12.5 is therefore
     // 2.494263109; the three raw points produce 2.404682009.
     expect(maxAfterSettle).toBeCloseTo(2.4942631090827994, 8)
-    expect(maxDuringZoom).toBeGreaterThan(maxAfterSettle)
-    expect(maxDuringZoom / maxAfterSettle).toBeLessThan(1.15)
+    expect(maxDuringZoom).toBeCloseTo(maxAfterSettle, 8)
 
     layer.destroy()
     now.mockRestore()
@@ -302,8 +305,32 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     const maxAtZoom2 = (layer as never as { _maxIntensity: number })
       ._maxIntensity
 
-    expect(maxAtZoom2 / maxAtZoom1).toBeGreaterThan(0.25)
-    expect(maxAtZoom2 / maxAtZoom1).toBeLessThan(0.3)
+    expect(maxAtZoom2 / maxAtZoom1).toBeGreaterThan(0.24)
+    expect(maxAtZoom2 / maxAtZoom1).toBeLessThan(0.245)
+
+    layer.destroy()
+  })
+
+  it("precalibrates density for zooming toward a smaller radius", () => {
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 32,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+
+    layer.setPoints([
+      { x: 90, y: 100, value: 1 },
+      { x: 96, y: 100, value: 1 },
+    ])
+    layer.update(floatStubRenderer)
+
+    const samples = (layer as unknown as {
+      _autoMaxSamples: AutoMaxSampleState[]
+    })._autoMaxSamples
+
+    expect(samples.some((sample) => sample.radius === 8)).toBe(true)
 
     layer.destroy()
   })
@@ -377,7 +404,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     now.mockRestore()
   })
 
-  it("eases a large normalization correction across frames", () => {
+  it("eases normalization corrections across frames", () => {
     const now = vi.spyOn(performance, "now")
 
     now.mockReturnValue(1_000)
@@ -395,7 +422,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     now.mockReturnValue(1_010)
     ;(layer as unknown as {
       _transitionMaxIntensity: (value: number) => void
-    })._transitionMaxIntensity(2)
+    })._transitionMaxIntensity(190)
     const transitionStart = layer.maxIntensity
 
     now.mockReturnValue(1_070)
@@ -409,7 +436,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     expect(transitionStart).toBe(200)
     expect(transitionMiddle).toBeLessThan(transitionStart)
     expect(transitionMiddle).toBeGreaterThan(refined)
-    expect(refined).toBe(2)
+    expect(refined).toBe(190)
 
     layer.destroy()
     now.mockRestore()
@@ -521,16 +548,19 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
       worker: false,
       resolution: 1,
     })
-    layer.setPoints([
-      { x: 4.6, y: 10, value: 1 },
-      { x: 8.9, y: 10, value: 1 },
-    ])
+    layer.setPoints(
+      Array.from({ length: 16_400 }, (_, index) => ({
+        x: index % 2 === 0 ? 4.6 : 8.9,
+        y: 10,
+        value: 1,
+      })),
+    )
     layer.update(stubRenderer)
     layer.update(stubRenderer)
 
     const source = layer as unknown as { _autoMaxSourceCount: number }
 
-    expect(source._autoMaxSourceCount).toBe(2)
+    expect(source._autoMaxSourceCount).toBe(4)
 
     for (const [time, zoom] of [
       [1_010, 1.1],
@@ -546,7 +576,48 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     now.mockReturnValue(1_059)
     layer.update(stubRenderer)
 
-    expect(source._autoMaxSourceCount).toBe(1)
+    expect(source._autoMaxSourceCount).toBe(6)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
+  it("keeps small radius-following datasets on their raw splat source", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 25,
+      maxIntensity: "auto",
+      aggregation: true,
+      worker: false,
+      resolution: 1,
+    })
+    layer.setPoints(
+      Array.from({ length: 40 }, (_, index) => ({
+        x: index % 2 === 0 ? 4.6 : 8.9,
+        y: 10,
+        value: 1,
+      })),
+    )
+    layer.update(stubRenderer)
+    layer.update(stubRenderer)
+
+    const state = layer as unknown as {
+      _aggregationZoomPending: boolean
+      _autoMaxSourceCount: number
+    }
+
+    expect(state._autoMaxSourceCount).toBe(40)
+
+    now.mockReturnValue(1_010)
+    layer.setZoom(1.2)
+    layer.update(stubRenderer)
+
+    expect(state._aggregationZoomPending).toBe(false)
+    expect(state._autoMaxSourceCount).toBe(40)
 
     layer.destroy()
     now.mockRestore()
@@ -565,10 +636,13 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
       worker: false,
       resolution: 1,
     })
-    layer.setPoints([
-      { x: 4.6, y: 10, value: 1 },
-      { x: 8.9, y: 10, value: 1 },
-    ])
+    layer.setPoints(
+      Array.from({ length: 16_400 }, (_, index) => ({
+        x: index % 2 === 0 ? 4.6 : 8.9,
+        y: 10,
+        value: 1,
+      })),
+    )
     layer.update(stubRenderer)
     layer.update(stubRenderer)
 
@@ -607,10 +681,13 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
       worker: false,
       resolution: "adaptive",
     })
-    layer.setPoints([
-      { x: 80, y: 100, value: 1 },
-      { x: 120, y: 100, value: 1 },
-    ])
+    layer.setPoints(
+      Array.from({ length: 16_400 }, (_, index) => ({
+        x: index % 2 === 0 ? 80 : 120,
+        y: 100,
+        value: 1,
+      })),
+    )
     layer.update(stubRenderer)
 
     for (let frame = 1; frame <= 6; frame++) {
