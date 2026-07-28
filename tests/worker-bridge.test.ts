@@ -36,20 +36,16 @@ class FakeWorker {
   }
 
   /** Answers the oldest unanswered job with identity aggregation. */
-  answerNext(): void {
+  answerNext(idOffset = 0): void {
     const job = this.jobs.shift()
 
     if (!job) throw new Error("no job to answer")
 
-    const out = new Float32Array(job.out)
-
-    out.set(new Float32Array(job.points).subarray(0, job.count * 3))
     this._messageListener?.({
       data: {
         type: "result",
-        id: job.id,
-        points: job.points,
-        out: out.buffer,
+        id: job.id + idOffset,
+        buffer: job.buffer,
         count: job.count,
       },
     } as MessageEvent<AggregateResult>)
@@ -62,7 +58,11 @@ class FakeWorker {
   }
 }
 
-function makeJob(end: number, epoch = 0): AggregateJobInput {
+function makeJob(
+  end: number,
+  generation = 0,
+  sourceVersion = 0,
+): AggregateJobInput {
   return {
     data: new Float32Array(end * 3).fill(1),
     count: end,
@@ -70,24 +70,23 @@ function makeJob(end: number, epoch = 0): AggregateJobInput {
     strategy: "centroid",
     width: 100,
     height: 100,
+    kind: "full",
+    start: 0,
     end,
-    epoch,
+    generation,
+    sourceVersion,
+    configKey: `${generation}:8:centroid:100:100`,
   }
 }
 
 describe("WorkerAggregator", () => {
-  it("provides continuous jobs with a two-source output buffer", () => {
+  it("reserves a double-capacity in-place buffer for continuous jobs", () => {
     const worker = new FakeWorker()
     const aggregator = new WorkerAggregator(worker as unknown as Worker)
 
-    aggregator.submit(
-      () => ({ ...makeJob(3), strategy: "continuous" }),
-      () => {},
-    )
+    aggregator.submit({ ...makeJob(3), strategy: "continuous" }, () => {})
 
-    expect(worker.jobs[0]?.out.byteLength).toBe(
-      (worker.jobs[0]?.points.byteLength ?? 0) * 2,
-    )
+    expect(worker.jobs[0]?.buffer.byteLength).toBe(3 * 3 * 4 * 2)
 
     worker.answerNext()
     aggregator.dispose()
@@ -98,22 +97,26 @@ describe("WorkerAggregator", () => {
     const agg = new WorkerAggregator(worker as unknown as Worker)
     const delivered: DeliveredResult[] = []
 
-    // Job A goes in flight; job B queues behind it (latest-wins slot).
-    agg.submit(
-      () => makeJob(3),
-      (out, count, end) => delivered.push({ end, count }),
-    )
-    agg.submit(
-      () => makeJob(7),
-      (out, count, end) => delivered.push({ end, count }),
-    )
+    // Job A goes in flight; the owner retains job B while the bridge is busy.
+    expect(
+      agg.submit(makeJob(3), (_out, count, request) =>
+        delivered.push({ end: request.end, count }),
+      ),
+    ).toBe(true)
+    expect(
+      agg.submit(makeJob(7), (_out, count, request) =>
+        delivered.push({ end: request.end, count }),
+      ),
+    ).toBe(false)
 
-    // A's result must land on A's callback (end 3), not B's (end 7) —
-    // mispairing would advance the consumer's coverage cursor past points
-    // that were never aggregated.
     worker.answerNext()
     expect(delivered).toEqual([{ end: 3, count: 3 }])
 
+    expect(
+      agg.submit(makeJob(7), (_out, count, request) =>
+        delivered.push({ end: request.end, count }),
+      ),
+    ).toBe(true)
     worker.answerNext()
     expect(delivered).toEqual([
       { end: 3, count: 3 },
@@ -123,81 +126,67 @@ describe("WorkerAggregator", () => {
     agg.dispose()
   })
 
-  it("replaces the pending job latest-wins and runs the replacement lazily", () => {
+  it("returns busy so the owner retains desired coverage", () => {
     const worker = new FakeWorker()
     const agg = new WorkerAggregator(worker as unknown as Worker)
     const delivered: number[] = []
 
-    agg.submit(
-      () => makeJob(1),
-      (_o, _c, end) => delivered.push(end),
-    )
-    // B is replaced by C before it ever runs — the consumer re-covers the
-    // skipped range through its own cursor, so nothing is lost downstream.
-    agg.submit(
-      () => makeJob(2),
-      (_o, _c, end) => delivered.push(end),
-    )
-    agg.submit(
-      () => makeJob(5),
-      (_o, _c, end) => delivered.push(end),
-    )
+    expect(
+      agg.submit(makeJob(1), (_o, _c, request) => delivered.push(request.end)),
+    ).toBe(true)
+    expect(
+      agg.submit(makeJob(5), (_o, _c, request) => delivered.push(request.end)),
+    ).toBe(false)
+    expect(worker.jobs).toHaveLength(1)
 
-    worker.answerNext() // job 1
+    worker.answerNext()
     expect(delivered).toEqual([1])
-    // After A lands, the pending factory runs: only one more job is sent.
-    expect(worker.jobs.length).toBe(1)
+    expect(worker.jobs).toHaveLength(0)
 
-    worker.answerNext() // job 5
+    expect(
+      agg.submit(makeJob(5), (_o, _c, request) => delivered.push(request.end)),
+    ).toBe(true)
+    worker.answerNext()
     expect(delivered).toEqual([1, 5])
 
     agg.dispose()
   })
 
-  it("evaluates the factory at send time, not submit time", () => {
+  it("delivers the immutable request metadata captured at submission", () => {
     const worker = new FakeWorker()
     const agg = new WorkerAggregator(worker as unknown as Worker)
+    const request = makeJob(3, 4, 7)
+    const seen: Array<[number, number, string]> = []
 
-    let coverage = 3
-    const seen: number[] = []
-
-    agg.submit(
-      () => makeJob(coverage),
-      () => {},
-    )
-    // The pending job is queued while coverage is 3, but by the time it
-    // actually sends the cursor has moved on — it must see the new value.
-    agg.submit(
-      () => makeJob(coverage),
-      (_o, _c, end) => seen.push(end),
-    )
-    coverage = 9
-
+    agg.submit(request, (_out, _count, completed) => {
+      seen.push([
+        completed.generation,
+        completed.sourceVersion,
+        completed.configKey,
+      ])
+    })
+    Object.assign(request, {
+      generation: 99,
+      sourceVersion: 99,
+      configKey: "mutated",
+    })
     worker.answerNext()
-    worker.answerNext()
-    expect(seen).toEqual([9])
+
+    expect(seen).toEqual([[4, 7, "4:8:centroid:100:100"]])
 
     agg.dispose()
   })
 
-  it("skips sending when the factory reports nothing new", () => {
+  it("skips empty requests and remains available", () => {
     const worker = new FakeWorker()
     const agg = new WorkerAggregator(worker as unknown as Worker)
 
-    agg.submit(
-      () => null,
-      () => {},
-    )
+    expect(agg.submit(makeJob(0), () => {})).toBe(false)
     expect(worker.jobs.length).toBe(0)
 
-    // A null return must not leave the aggregator busy: the next real job
-    // sends immediately.
     const seen: number[] = []
 
-    agg.submit(
-      () => makeJob(4),
-      (_o, _c, end) => seen.push(end),
-    )
+    agg.submit(makeJob(4), (_o, _c, request) => seen.push(request.end))
     expect(worker.jobs.length).toBe(1)
 
     worker.answerNext()
@@ -214,13 +203,42 @@ describe("WorkerAggregator", () => {
       () => failures++,
     )
 
-    agg.submit(
-      () => makeJob(4),
-      () => {},
-    )
+    agg.submit(makeJob(4), () => {})
     worker.fail()
 
     expect(failures).toBe(1)
+    agg.dispose()
+  })
+
+  it("reports a mismatched result id as a protocol failure", () => {
+    const worker = new FakeWorker()
+    let failures = 0
+    const agg = new WorkerAggregator(
+      worker as unknown as Worker,
+      () => failures++,
+    )
+
+    agg.submit(makeJob(4), () => {})
+    worker.answerNext(1)
+
+    expect(failures).toBe(1)
+    expect(agg.busy).toBe(false)
+
+    agg.dispose()
+  })
+
+  it("caps retained transferable buffers by total bytes", () => {
+    const worker = new FakeWorker()
+    const agg = new WorkerAggregator(worker as unknown as Worker, () => {}, 64)
+
+    agg.submit(makeJob(4), (out) => {
+      agg.release(out.buffer as ArrayBuffer)
+    })
+    worker.answerNext()
+
+    expect(Reflect.get(agg, "_poolBytes")).toBe(48)
+    expect(Reflect.get(agg, "_pool")).toHaveLength(1)
+
     agg.dispose()
   })
 })

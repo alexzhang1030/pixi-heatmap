@@ -1,12 +1,15 @@
 export interface HeatmapPoint {
+  /** Finite layer-local x coordinate. */
   x: number
+  /** Finite layer-local y coordinate. */
   y: number
+  /** Finite, non-negative contribution. Default 1. */
   value?: number
 }
 
 export type HeatmapGradient = Record<number, string>
 
-export type HeatmapAggregationMode = "sum" | "mean"
+export type HeatmapAggregationMode = "sum"
 
 export interface HeatmapLayerOptions {
   width: number
@@ -61,8 +64,7 @@ export interface HeatmapLayerOptions {
    */
   decay?: number
   /**
-   * 'sum' colors by accumulated weight; 'mean' divides by the accumulated
-   * point count stored in the green channel. Default 'sum'.
+   * Colors by accumulated weight. The only supported mode is 'sum'.
    */
   aggregationMode?: HeatmapAggregationMode
   /**
@@ -86,7 +88,6 @@ export interface ResolvedHeatmapLayerOptions {
   aggregationCellSize: number
   worker: boolean | "auto"
   decay: number
-  aggregationMode: HeatmapAggregationMode
   minOpacity: number
 }
 
@@ -147,6 +148,12 @@ export function resolveOptions(
   if (typeof resolution === "number") {
     assertPositiveFinite("resolution", resolution)
   }
+  const aggregationMode = (options as { aggregationMode?: string })
+    .aggregationMode
+
+  if (aggregationMode !== undefined && aggregationMode !== "sum") {
+    throw new RangeError("aggregationMode currently supports only 'sum'")
+  }
   assertUnitInterval("decay", decay)
   assertUnitInterval("minOpacity", minOpacity)
 
@@ -163,7 +170,6 @@ export function resolveOptions(
     aggregationCellSize,
     worker: options.worker ?? "auto",
     decay,
-    aggregationMode: options.aggregationMode ?? "sum",
     minOpacity,
   }
 }

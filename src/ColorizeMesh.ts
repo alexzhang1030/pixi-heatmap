@@ -31,15 +31,10 @@ out vec4 finalColor;
 uniform sampler2D uIntensity;
 uniform sampler2D uLut;
 uniform float uMax;
-uniform float uMode;
 
 void main() {
     vec4 intensity = texture(uIntensity, vUv);
     float density = intensity.r;
-
-    if (uMode > 0.5) {
-        density = intensity.g > 0.0 ? density / intensity.g : 0.0;
-    }
 
     vec4 color = texture(uLut, vec2(clamp(density / uMax, 0.0, 1.0), 0.5));
     vec4 premultiplied = vec4(color.rgb * color.a, color.a);
@@ -64,7 +59,6 @@ struct LocalUniforms {
 
 struct ColorizeUniforms {
     uMax: f32,
-    uMode: f32,
 }
 
 @group(0) @binding(0) var<uniform> globalUniforms: GlobalUniforms;
@@ -105,11 +99,7 @@ fn mainFrag(
     @location(1) tint: vec4<f32>,
 ) -> @location(0) vec4<f32> {
     let intensity = textureSample(uIntensity, uIntensitySampler, uv);
-    var density = intensity.r;
-
-    if (colorizeUniforms.uMode > 0.5) {
-        density = select(0.0, density / intensity.g, intensity.g > 0.0);
-    }
+    let density = intensity.r;
 
     let color = textureSample(
         uLut,
@@ -128,8 +118,6 @@ export interface ColorizeMeshOptions {
   lut: Texture
   intensity: Texture
   max?: number
-  /** 0 = sum mode, 1 = mean mode. */
-  mode?: number
 }
 
 /**
@@ -147,7 +135,6 @@ export class ColorizeMesh {
   constructor(options: ColorizeMeshOptions) {
     this._uniforms = new UniformGroup({
       uMax: { value: options.max ?? 10, type: "f32" },
-      uMode: { value: options.mode ?? 0, type: "f32" },
     })
     this._geometry = new MeshGeometry({
       positions: new Float32Array(8),
@@ -192,14 +179,6 @@ export class ColorizeMesh {
 
   set max(value: number) {
     this._uniforms.uniforms.uMax = value
-  }
-
-  get mode(): number {
-    return this._uniforms.uniforms.uMode as number
-  }
-
-  set mode(value: number) {
-    this._uniforms.uniforms.uMode = value
   }
 
   resize(width: number, height: number): void {

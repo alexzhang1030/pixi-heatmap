@@ -26,7 +26,7 @@ page.on("pageerror", (error) => {
 })
 
 await page.goto("http://localhost:3000/", {
-  waitUntil: "domcontentloaded",
+  waitUntil: "networkidle2",
   timeout: 60_000,
 })
 await page.waitForFunction(() => globalThis.__playground?.heatmap, {
@@ -39,23 +39,59 @@ await page.evaluate(() => {
 })
 
 async function measure(label, backend) {
-  await page.evaluate((requestedBackend) => {
+  const selection = await page.evaluate((requestedBackend) => {
     const section = document.querySelector("#playground")
+    const playground = globalThis.__playground
+
+    if (playground.backend === requestedBackend) {
+      return { changed: false, previousUid: playground.heatmap.uid }
+    }
+
     const target = [...(section?.querySelectorAll("button") ?? [])].find(
       (button) => button.textContent?.trim().toLowerCase() === requestedBackend,
     )
 
     if (!target) throw new Error(`missing ${requestedBackend} backend button`)
+
+    const previousUid = playground.heatmap.uid
+
     target.click()
+
+    return { changed: true, previousUid }
   }, backend)
+
+  if (selection.changed) {
+    await page.waitForFunction(
+      (requestedBackend, previousUid) =>
+        globalThis.__playground?.backend === requestedBackend &&
+        globalThis.__playground?.heatmap?.uid !== previousUid,
+      { timeout: 60_000 },
+      backend,
+      selection.previousUid,
+    )
+  }
+
   await page.waitForFunction(
-    (requestedBackend) =>
-      globalThis.__playground?.backend === requestedBackend &&
-      globalThis.__playground?.heatmap,
+    (requestedBackend) => {
+      const playground = globalThis.__playground
+      const heatmap = playground?.heatmap
+
+      return (
+        playground?.backend === requestedBackend &&
+        heatmap?._store.count > 0 &&
+        Boolean(heatmap?._rt) &&
+        heatmap?._rtDirty === false
+      )
+    },
     { timeout: 60_000 },
     backend,
   )
-  await new Promise((resolve) => setTimeout(resolve, 2_000))
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  )
 
   const result = await page.evaluate(async () => {
     const section = document.querySelector("#playground")

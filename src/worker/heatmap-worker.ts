@@ -25,13 +25,12 @@ if (scope) {
 
     if (job.type !== "aggregate") return
 
-    const points = new Float32Array(job.points)
-    const out = new Float32Array(job.out)
+    const points = new Float32Array(job.buffer, 0, job.count * 3)
+    const outputCount = job.count * (job.strategy === "continuous" ? 2 : 1)
+    const out = new Float32Array(job.buffer, 0, outputCount * 3)
     let count = job.count
 
-    if (job.strategy === "raw") {
-      out.set(points.subarray(0, job.count * 3))
-    } else {
+    if (job.strategy !== "raw") {
       const aggregate =
         job.strategy === "continuous"
           ? aggregatePointsContinuous
@@ -46,11 +45,10 @@ if (scope) {
     const result: AggregateResult = {
       type: "result",
       id: job.id,
-      points: job.points,
-      out: job.out,
+      buffer: job.buffer,
       count,
     }
 
-    scope.postMessage(result, [job.points, job.out])
+    scope.postMessage(result, [job.buffer])
   })
 }

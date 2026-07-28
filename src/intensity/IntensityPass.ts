@@ -10,7 +10,7 @@ import {
 
 import { SPLAT_GL_FRAGMENT, SPLAT_GL_VERTEX, SPLAT_WGSL } from "./shaders"
 
-/** Desktop/WebGPU draw ceiling: the 500k headline workload fits in one draw. */
+/** Desktop/WebGPU draw ceiling: the 500k direct-path check fits in one draw. */
 export const INSTANCE_CHUNK_SIZE = 524_288
 /** iOS WebKit has shipped devices that drop draws above ~507 instances. */
 export const IOS_INSTANCE_CHUNK_SIZE = 512

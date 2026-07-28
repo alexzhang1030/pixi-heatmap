@@ -39,7 +39,6 @@ const heatmap = new HeatmapLayer({
   maxIntensity: 'auto',         // or a fixed number
   resolution: 'adaptive',       // or 0.5 / 1 for a fixed scale
   aggregation: true,            // pre-aggregate nearby points
-  aggregationMode: 'sum',       // or 'mean'
   worker: 'auto',               // offload aggregation to a worker
   decay: 0,                     // > 0 fades old heat over time
   minOpacity: 0,                // floor for faint areas
@@ -360,14 +359,17 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
           <ApiEntry name="aggregation" type="boolean" default-value="true">
             Keep smaller radius-following datasets as raw splats, then use a continuous bilinear grid under larger loads.
           </ApiEntry>
+          <ApiEntry name="aggregationCellSize" type="number" default-value="radius / 4">
+            Use fixed weighted-centroid bins at this local-pixel cell size.
+          </ApiEntry>
           <ApiEntry name="worker" type="boolean | 'auto'" default-value="'auto'">
-            Offload aggregation to a Web Worker; <code class="font-mono text-[13px]">'auto'</code> enables it for large datasets.
+            Offload aggregation to a Web Worker; <code class="font-mono text-[13px]">'auto'</code> uses one when the browser supports it.
           </ApiEntry>
           <ApiEntry name="decay" type="number" default-value="0">
             Per-frame heat decay; values above 0 fade old heat over time.
           </ApiEntry>
-          <ApiEntry name="aggregationMode" type="'sum' | 'mean'" default-value="'sum'">
-            How overlapping point values combine.
+          <ApiEntry name="aggregationMode" type="'sum'" default-value="'sum'">
+            Combine overlapping point values by summation.
           </ApiEntry>
           <ApiEntry name="minOpacity" type="number" default-value="0">
             Opacity floor for faint areas, so sparse data stays visible.
@@ -377,11 +379,12 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
         <h3 class="mt-10 font-mono text-sm font-semibold text-neutral-900 dark:text-neutral-100">Methods</h3>
         <div class="mt-2 divide-y divide-neutral-100 dark:divide-neutral-800/70">
           <ApiEntry name="setPoints(points)" type="(points: HeatmapPoint[]) => void">
-            Replace the dataset; each point is <code class="font-mono text-[13px]">{ x, y, value? }</code>.
+            Replace the dataset; each point is <code class="font-mono text-[13px]">{ x, y, value? }</code>
+            with finite coordinates and a finite, non-negative value.
           </ApiEntry>
           <ApiEntry name="setRaw(points, count?)" type="(points: Float32Array, count?: number) => void">
             Replace the dataset from interleaved <code class="font-mono text-[13px]">(x, y, weight)</code>
-            triples; this path keeps binary and streaming inputs allocation-light.
+            triples using finite coordinates and finite, non-negative weights; this path keeps binary and streaming inputs allocation-light.
           </ApiEntry>
           <ApiEntry name="addPoint(point)" type="(point: HeatmapPoint) => void">
             Append a single point without replacing the dataset.

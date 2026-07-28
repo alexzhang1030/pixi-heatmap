@@ -30,12 +30,16 @@ out vec4 finalColor;
 
 void main() {
     float d2 = dot(vDist, vDist);
-    float k = max(0.0, 1.0 - d2);
 
-    // g carries the raw weight sum (the mean-mode divisor). It must live in
-    // a color channel: pixi's WebGPU "add" blend is one/one for color but
-    // src-alpha/one-minus-src-alpha for alpha, so accumulating the count in
-    // alpha would break on WebGPU. WebGL "add" is one/one everywhere.
+    if (d2 >= 1.0) {
+        discard;
+    }
+
+    float k = 1.0 - d2;
+
+    // g retains the raw weight sum for diagnostics. It stays in a color
+    // channel because pixi's WebGPU "add" blend is one/one for color while
+    // alpha uses src-alpha/one-minus-src-alpha.
     finalColor = vec4(k * k * vWeight, vWeight, 0.0, 1.0);
 }
 `
@@ -99,10 +103,14 @@ fn mainFrag(
     @location(1) weight: f32,
 ) -> @location(0) vec4<f32> {
     let d2 = dot(dist, dist);
-    let k = max(0.0, 1.0 - d2);
 
-    // See the GLSL twin: g accumulates the weight sum because pixi's WebGPU
-    // "add" blend is only pure-additive on the color channels.
+    if (d2 >= 1.0) {
+        discard;
+    }
+
+    let k = 1.0 - d2;
+
+    // See the GLSL twin: g retains raw weight diagnostics in a color channel.
     return vec4<f32>(k * k * weight, weight, 0.0, 1.0);
 }
 `

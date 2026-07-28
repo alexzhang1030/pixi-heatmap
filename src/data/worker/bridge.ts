@@ -4,15 +4,8 @@ import type {
   AggregationStrategy,
 } from "./protocol"
 
-/**
- * Self-contained aggregation job input, produced by the job factory at send
- * time (never at submit time): the factory reads the layer's current tail
- * cursor and store, so a queued pending job covers exactly the points that
- * have not been confirmed splatted when it actually runs — no stale live
- * views into a reallocating store buffer, no double-covering tails that
- * earlier in-flight jobs already aggregated.
- */
-export interface AggregateJobInput {
+/** Immutable aggregation request captured by the owner at submission time. */
+export type AggregateJobInput = Readonly<{
   /** Copied (x, y, weight) triples, count entries. */
   data: Float32Array
   count: number
@@ -20,19 +13,19 @@ export interface AggregateJobInput {
   strategy: AggregationStrategy
   width: number
   height: number
+  kind: "full" | "append"
+  start: number
   /** store.count covered by this job — the tail cursor it advances to. */
   end: number
-  /** Layer epoch at send time; stale-epoch results are dropped downstream. */
-  epoch: number
-}
-
-export type AggregateJobFactory = () => AggregateJobInput | null
+  generation: number
+  sourceVersion: number
+  configKey: string
+}>
 
 export type AggregateCallback = (
   out: Float32Array,
   count: number,
-  end: number,
-  epoch: number,
+  request: AggregateJobInput,
 ) => void
 
 /**
@@ -53,38 +46,39 @@ export function createHeatmapWorker(): Worker | null {
 }
 
 interface InflightJob {
+  id: number
   onDone: AggregateCallback
-  end: number
-  epoch: number
+  request: AggregateJobInput
 }
 
-interface QueuedJob {
-  makeJob: AggregateJobFactory
-  onDone: AggregateCallback
-}
+const DEFAULT_MAX_POOL_BYTES = 64 * 1024 * 1024
 
 /**
- * Double-buffered worker client: each job transfers a points buffer and an
- * output buffer out, and the worker transfers both back with the result, so
- * steady-state aggregation reuses its bulk ArrayBuffers. Only the latest job
- * matters — a submit while busy replaces the pending one.
- *
- * Results are always delivered to the callback of the job that produced
- * them (never to the latest submitter's callback), because the callback
- * carries that job's coverage: delivering job A's result to job C's callback
- * would advance the tail cursor past points that were never aggregated.
+ * In-place worker client: each job transfers one buffer sized for its maximum
+ * output, and the worker transfers that buffer back with the compacted result.
+ * It owns one in-flight request; the layer retains desired coverage and
+ * retries after the current result lands.
  */
 export class WorkerAggregator {
   private readonly _worker: Worker
   private readonly _onError: () => void
+  private readonly _maxPoolBytes: number
   private readonly _pool: ArrayBuffer[] = []
+  private _poolBytes = 0
   private _inflight: InflightJob | null = null
-  private _pending: QueuedJob | null = null
+  private _nextId = 1
   private _failed = false
 
-  constructor(worker: Worker, onError: () => void = () => {}) {
+  constructor(
+    worker: Worker,
+    onError: () => void = () => {},
+    maxPoolBytes = DEFAULT_MAX_POOL_BYTES,
+  ) {
     this._worker = worker
     this._onError = onError
+    this._maxPoolBytes = Number.isFinite(maxPoolBytes)
+      ? Math.max(0, maxPoolBytes)
+      : DEFAULT_MAX_POOL_BYTES
     this._worker.addEventListener(
       "message",
       (event: MessageEvent<AggregateResult>) => this._handleResult(event.data),
@@ -92,95 +86,101 @@ export class WorkerAggregator {
     this._worker.addEventListener("error", () => this._fail())
   }
 
-  submit(makeJob: AggregateJobFactory, onDone: AggregateCallback): void {
-    if (this._failed) return
+  get busy(): boolean {
+    return this._inflight !== null
+  }
 
-    if (this._inflight) {
-      // Latest-wins: the replaced pending job never runs. That loses no
-      // points — the tail cursor only advances when a result lands, so the
-      // next factory run re-covers everything the dropped job would have.
-      this._pending = { makeJob, onDone }
+  submit(job: AggregateJobInput, onDone: AggregateCallback): boolean {
+    if (this._failed || this._inflight) return false
 
-      return
-    }
-
-    this._run(makeJob, onDone)
+    return this._run(job, onDone)
   }
 
   dispose(): void {
+    this._failed = true
     this._worker.terminate()
     this._pool.length = 0
+    this._poolBytes = 0
     this._inflight = null
-    this._pending = null
   }
 
-  private _run(makeJob: AggregateJobFactory, onDone: AggregateCallback): void {
-    const job = makeJob()
+  private _run(job: AggregateJobInput, onDone: AggregateCallback): boolean {
+    if (job.count <= 0) return false
 
-    // Nothing new to aggregate right now — stay idle so the next submit
-    // sends immediately.
-    if (!job || job.count <= 0) return
+    const request = Object.freeze({ ...job })
+    const bufferByteLength =
+      request.count * 3 * 4 * (request.strategy === "continuous" ? 2 : 1)
+    const buffer = this._take(bufferByteLength)
 
-    const pointsByteLength = job.count * 3 * 4
-    const outputByteLength =
-      job.count * 3 * 4 * (job.strategy === "continuous" ? 2 : 1)
-    const pointsBuffer = this._take(pointsByteLength)
-    const outBuffer = this._take(outputByteLength)
+    new Float32Array(buffer, 0, request.count * 3).set(
+      request.data.subarray(0, request.count * 3),
+    )
+    const id = this._nextId++
 
-    new Float32Array(pointsBuffer).set(job.data.subarray(0, job.count * 3))
-    this._inflight = { onDone, end: job.end, epoch: job.epoch }
+    this._inflight = { id, onDone, request }
 
     const message: AggregateJob = {
       type: "aggregate",
-      id: 0,
-      points: pointsBuffer,
-      out: outBuffer,
-      count: job.count,
-      cellSize: job.cellSize,
-      strategy: job.strategy,
-      width: job.width,
-      height: job.height,
+      id,
+      buffer,
+      count: request.count,
+      cellSize: request.cellSize,
+      strategy: request.strategy,
+      width: request.width,
+      height: request.height,
     }
 
     try {
-      this._worker.postMessage(message, [pointsBuffer, outBuffer])
+      this._worker.postMessage(message, [buffer])
     } catch {
-      this._pool.push(pointsBuffer, outBuffer)
+      this._store(buffer)
+      this._inflight = null
       this._fail()
+
+      return false
     }
+
+    return true
   }
 
   private _handleResult(result: AggregateResult): void {
-    if (result.type !== "result") return
-
-    this._pool.push(result.points)
+    if (this._failed || result.type !== "result") return
 
     const inflight = this._inflight
+    const buffer = result.buffer
+    const hasBuffer = buffer instanceof ArrayBuffer
 
-    this._inflight = null
+    const maxResultCount = inflight
+      ? inflight.request.count *
+        (inflight.request.strategy === "continuous" ? 2 : 1)
+      : 0
+    const validResult =
+      inflight !== null &&
+      result.id === inflight.id &&
+      Number.isSafeInteger(result.count) &&
+      result.count >= 0 &&
+      result.count <= maxResultCount &&
+      hasBuffer &&
+      result.count * 3 * 4 <= buffer.byteLength
 
-    if (inflight) {
-      // result.out stays out of the pool until the consumer releases it,
+    if (validResult) {
+      this._inflight = null
+      // result.buffer stays out of the pool until the consumer releases it,
       // otherwise the next job could overwrite the view it still holds.
       inflight.onDone(
-        new Float32Array(result.out, 0, result.count * 3),
+        new Float32Array(buffer, 0, result.count * 3),
         result.count,
-        inflight.end,
-        inflight.epoch,
+        inflight.request,
       )
-    }
-
-    if (this._pending) {
-      const pending = this._pending
-
-      this._pending = null
-      this._run(pending.makeJob, pending.onDone)
+    } else {
+      if (hasBuffer) this._store(buffer)
+      this._fail()
     }
   }
 
   /** Returns a consumed output buffer to the pool. */
   release(buffer: ArrayBuffer): void {
-    this._pool.push(buffer)
+    this._store(buffer)
   }
 
   private _fail(): void {
@@ -188,21 +188,55 @@ export class WorkerAggregator {
 
     this._failed = true
     this._inflight = null
-    this._pending = null
     this._onError()
   }
 
   private _take(byteLength: number): ArrayBuffer {
-    for (let i = this._pool.length - 1; i >= 0; i--) {
+    let bestIndex = -1
+    let bestLength = Number.POSITIVE_INFINITY
+
+    for (let i = 0; i < this._pool.length; i++) {
       const buffer = this._pool[i]!
 
-      if (buffer.byteLength >= byteLength) {
-        this._pool.splice(i, 1)
-
-        return buffer
+      if (buffer.byteLength >= byteLength && buffer.byteLength < bestLength) {
+        bestIndex = i
+        bestLength = buffer.byteLength
       }
     }
 
+    if (bestIndex >= 0) {
+      const buffer = this._pool.splice(bestIndex, 1)[0]!
+
+      this._poolBytes -= buffer.byteLength
+
+      return buffer
+    }
+
     return new ArrayBuffer(byteLength)
+  }
+
+  private _store(buffer: ArrayBuffer): void {
+    if (buffer.byteLength === 0 || buffer.byteLength > this._maxPoolBytes) {
+      return
+    }
+
+    this._pool.push(buffer)
+    this._poolBytes += buffer.byteLength
+
+    while (this._poolBytes > this._maxPoolBytes) {
+      let largestIndex = 0
+
+      for (let index = 1; index < this._pool.length; index++) {
+        if (
+          this._pool[index]!.byteLength > this._pool[largestIndex]!.byteLength
+        ) {
+          largestIndex = index
+        }
+      }
+
+      const retired = this._pool.splice(largestIndex, 1)[0]!
+
+      this._poolBytes -= retired.byteLength
+    }
   }
 }

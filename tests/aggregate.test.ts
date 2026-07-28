@@ -102,6 +102,27 @@ describe("aggregatePoints", () => {
     expect(Array.from(out.subarray(0, count * 3))).toEqual(Array.from(input))
   })
 
+  it("retains grid compression for clustered points in broad bounds", () => {
+    const count = 100
+    const input = new Float32Array(count * 3)
+
+    for (let index = 0; index < count; index++) {
+      input.set([50, 50, 1], index * 3)
+    }
+    const out = new Float32Array(input.length * 2)
+    const outCount = aggregatePointsContinuous(
+      input,
+      count,
+      10,
+      out,
+      createAggregationScratch(),
+      { width: 100, height: 100 },
+    )
+
+    expect(outCount).toBe(4)
+    expect(totalWeight(out, outCount)).toBeCloseTo(count, 4)
+  })
+
   it("conserves weight while continuous aggregation blends into raw points", () => {
     const count = 100
     const input = new Float32Array(count * 3)
@@ -116,7 +137,7 @@ describe("aggregatePoints", () => {
     const outCount = aggregatePointsContinuous(
       input,
       count,
-      10,
+      9,
       out,
       createAggregationScratch(),
       { width: 69.5, height: 69.5 },
@@ -125,6 +146,45 @@ describe("aggregatePoints", () => {
     expect(outCount).toBeGreaterThan(count)
     expect(outCount).toBeLessThanOrEqual(count * 2)
     expect(totalWeight(out, outCount)).toBeCloseTo(count, 4)
+  })
+
+  it("supports in-place continuous grid and raw blending", () => {
+    const count = 100
+    const source = new Float32Array(count * 3)
+
+    for (let index = 0; index < count; index++) {
+      source.set(
+        [(index % 10) * 6.5 + 3, Math.floor(index / 10) * 6.5 + 3, 1],
+        index * 3,
+      )
+    }
+
+    const expected = new Float32Array(source.length * 2)
+    const expectedCount = aggregatePointsContinuous(
+      source,
+      count,
+      10,
+      expected,
+      createAggregationScratch(),
+      { width: 69.5, height: 69.5 },
+    )
+    const inPlace = new Float32Array(source.length * 2)
+
+    inPlace.set(source)
+
+    const actualCount = aggregatePointsContinuous(
+      inPlace.subarray(0, source.length),
+      count,
+      10,
+      inPlace,
+      createAggregationScratch(),
+      { width: 69.5, height: 69.5 },
+    )
+
+    expect(actualCount).toBe(expectedCount)
+    expect(Array.from(inPlace.subarray(0, actualCount * 3))).toEqual(
+      Array.from(expected.subarray(0, expectedCount * 3)),
+    )
   })
 
   it("normalizes custom scratch sizes to a power of two", () => {
@@ -193,6 +253,32 @@ describe("aggregatePoints", () => {
 
     expect(actualCount).toBe(expectedCount)
     expect(Array.from(actual.subarray(0, actualCount * 3))).toEqual(
+      Array.from(expected.subarray(0, expectedCount * 3)),
+    )
+  })
+
+  it("supports in-place centroid fallback for out-of-bounds points", () => {
+    const source = new Float32Array([2, 3, 1, 5, 6, 2, -1, 7, 3, 20, 10, 4])
+    const expected = new Float32Array(source.length)
+    const expectedCount = aggregatePoints(
+      source,
+      4,
+      4,
+      expected,
+      createAggregationScratch(),
+    )
+    const inPlace = new Float32Array(source)
+    const actualCount = aggregatePoints(
+      inPlace,
+      4,
+      4,
+      inPlace,
+      createAggregationScratch(),
+      { width: 20, height: 10 },
+    )
+
+    expect(actualCount).toBe(expectedCount)
+    expect(Array.from(inPlace.subarray(0, actualCount * 3))).toEqual(
       Array.from(expected.subarray(0, expectedCount * 3)),
     )
   })
@@ -324,7 +410,7 @@ describe("estimateMaxIntensity", () => {
     expect(estimateMaxIntensity(input, 1, 20, scratch)).toBeCloseTo(42, 5)
   })
 
-  it("returns at least 1 and handles empty input", () => {
+  it("returns the default domain for empty input", () => {
     const scratch = createAggregationScratch()
 
     expect(estimateMaxIntensity(new Float32Array(0), 0, 10, scratch)).toBe(1)

@@ -774,6 +774,22 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.destroy()
   })
 
+  it("maps sub-unit point values into the full automatic domain", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+
+    layer.setPoints([{ x: 10, y: 10, value: 0.01 }])
+    layer.update(stubRenderer)
+
+    expect(layer.maxIntensity).toBeCloseTo(0.01, 6)
+
+    layer.destroy()
+  })
+
   it("throttles repeated auto normalization for streaming replacements", () => {
     const now = vi.spyOn(performance, "now")
 

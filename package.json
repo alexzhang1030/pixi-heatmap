@@ -50,6 +50,8 @@
     "docs:dev": "pnpm --filter pixi-heatmap-docs dev",
     "docs:build": "pnpm --filter pixi-heatmap-docs build",
     "docs:check-cursor": "node scripts/check-hero-cursor.mjs",
+    "docs:check-zoom-flicker": "node scripts/check-playground-zoom-flicker.mjs",
+    "docs:check-viewport-zoom-flicker": "node scripts/check-viewport-zoom-flicker.mjs auto compact",
     "docs:check-zoom-bounds": "node scripts/check-zoom-bounds.mjs"
   },
   "peerDependencies": {

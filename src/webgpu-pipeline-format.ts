@@ -68,7 +68,25 @@ export function ensureWebgpuPipelineFormats(renderer: Renderer): void {
   const state = webgpu.state
   const adaptor = webgpu.renderTarget?.adaptor
 
-  if (!pipeline || !state || !adaptor || adaptor._hmFormatFixPatched) return
+  if (adaptor?._hmFormatFixPatched) return
+
+  const compatible =
+    pipeline !== undefined &&
+    typeof pipeline._pipeCache === "object" &&
+    pipeline._pipeCache !== null &&
+    typeof pipeline._updatePipeHash === "function" &&
+    state !== undefined &&
+    typeof state.getColorTargets === "function" &&
+    adaptor !== undefined &&
+    typeof adaptor.startRenderPass === "function" &&
+    adaptor._renderer?.pipeline === pipeline &&
+    adaptor._renderer?.state === state
+
+  if (!compatible) {
+    throw new Error(
+      "pixi-heatmap: unsupported PixiJS WebGPU renderer internals; expected the renderer shape validated with PixiJS 8.19",
+    )
+  }
 
   adaptor._hmFormatFixPatched = true
   pipeline._hmColorFormat = "bgra8unorm"

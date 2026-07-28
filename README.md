@@ -2,7 +2,7 @@
 
 <p>
   <img src="https://raw.githubusercontent.com/alexzhang1030/pixi-heatmap/main/docs/public/logo.png" alt="pixi-heatmap logo" width="72" height="72" align="left" />
-  Blended GPU heatmaps for <strong>PixiJS v8</strong> — smooth KDE-style density fields (not heat blocks), <strong>500k points at 120 fps</strong>, on <strong>WebGL and WebGPU</strong> with a single code path.
+  Blended GPU heatmaps for <strong>PixiJS v8</strong> — smooth KDE-style density fields, a validated <strong>500k-point desktop direct path</strong>, and one code path for <strong>WebGL and WebGPU</strong>.
 </p>
 
 <br clear="left" />
@@ -13,9 +13,9 @@ npm i pixi-heatmap pixi.js
 
 ## Why
 
-- **Two render passes.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, G = count), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
-- **Fill-rate frugal.** Compact quadratic kernel (quads carry zero wasted area), adaptive-resolution accumulation (1.0× → 0.25× with bilinear upscale), driven by a frame-time EMA feedback loop with hysteresis.
-- **CPU-frugal.** Reused typed-array stores, scratch tables, and transferable worker buffers keep bulk data allocation-free; dirty-range uploads and near-lossless grid binning cut upload volume and dense instance counts.
+- **Two render passes.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, G = diagnostic weight), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
+- **Fill-rate frugal.** A compact quadratic kernel discards fragments outside its circular support. Adaptive-resolution accumulation scales from 1.0× to 0.25× with bilinear upscale, driven by a frame-time EMA feedback loop with hysteresis.
+- **CPU-frugal.** Reused typed-array stores, scratch tables, and capped transferable worker buffers keep bulk data allocation-light; staging-only append uploads and grid aggregation cut upload volume and dense instance counts.
 - **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float` ~99.9%, core in WebGPU) with an `rgba8unorm` fallback. No point sprites, no readbacks, no 32-bit float blending.
 - **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 524,288 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
 
@@ -93,7 +93,7 @@ heatmap.rotateTo(0);
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Keep up to 16,384 radius-following points as raw splats, then use a continuous bilinear grid for larger datasets. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
-| `aggregationMode` | `'sum' \| 'mean'` | `'sum'` | Mean divides density by per-pixel count (free — count rides the green channel). |
+| `aggregationMode` | `'sum'` | `'sum'` | Combine overlapping point values by summation. |
 | `worker` | `boolean \| 'auto'` | `'auto'` | Offload aggregation to a Web Worker; falls back to inline. |
 | `decay` | `number` | `0` | Per-frame fade factor for streaming/trails (0 = off, no ping-pong RT allocated). |
 | `minOpacity` | `number` | `0` | Alpha floor for faint areas. |
@@ -103,19 +103,25 @@ heatmap.rotateTo(0);
 `setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `clear()` · `moveTo(x, y)` · `moveBy(dx, dy)` · `zoomTo(scale, anchorX?, anchorY?)` · `zoomBy(factor, anchorX?, anchorY?)` · `rotateTo(radians, anchorX?, anchorY?)` · `rotateBy(delta, anchorX?, anchorY?)` · `setOpacity(opacity)` · `setZoom(zoom)` (kernel compensation) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
 
 Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1).
-`setRaw` accepts allocation-light interleaved `(x, y, weight)` triples.
+Coordinates must be finite; values must be finite and non-negative.
+`setRaw` accepts allocation-light interleaved `(x, y, weight)` triples with the same constraints.
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 `minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.
+Automatic kernel compensation assumes uniform display scaling, including rotation. With non-uniform scale or skew, compensation follows the transformed local x-axis magnitude.
 
 ## TypeScript compatibility
 
 TypeScript 5 checks the published declarations directly. With TypeScript 6 or 7, enable `"skipLibCheck": true`; PixiJS 8.19 still installs `@webgpu/types` while those TypeScript releases also provide WebGPU globals in `lib.dom`.
 
+## PixiJS WebGPU compatibility
+
+The WebGPU target-format integration is validated with PixiJS 8.19. Runtime startup checks the private renderer shape used by the compatibility shim and reports a clear error when that shape changes.
+
 ## Performance
 
-Measured in the docs playground (M-series MacBook, 1080p-ish canvas, 500k points, aggregation + worker on): **120 fps (display-capped), ≤ 0.5 ms main-thread update per frame**, identical behavior on WebGL and WebGPU.
+The docs playground exercises 1k–150k points and reports the CPU time spent inside `heatmap.update()`. Its steady-state reading describes a populated, dirty-gated field. `scripts/verify-draw-calls.mjs` separately validates the 500k-point desktop direct path with `aggregation: false` and `worker: false`: one splat draw plus one colorize draw.
 
-Steady-state memory: one adaptive-resolution `rgba16float` RT (~16 MB at 0.5× 1080p, ~4 MB at 0.25×), 12 B/point CPU store, 12 B/point GPU instance data, 4 B/point decay-age metadata, and a 1 KB LUT. Buffers grow geometrically and shrink after a fourfold dataset reduction. The decay ping-pong RT is allocated when `decay > 0`.
+At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×. Point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata; the LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
 
 ## Docs & playground
 
@@ -139,6 +145,8 @@ node scripts/verify-draw-calls.mjs # 500k direct path: one splat draw + one colo
 node scripts/stress-heatmap.mjs   # playground static + trail-mode stress, saves screenshots
 node scripts/check-playground-zoom-extremes.mjs webgl # min/fit zoom retain the red endpoint
 pnpm docs:check-cursor             # homepage cursor alignment at DPR 2
+pnpm docs:check-zoom-flicker       # adjacent-frame luminance continuity during wheel zoom
+pnpm docs:check-viewport-zoom-flicker # 150k pixi-viewport fast round-trip continuity
 pnpm docs:check-zoom-bounds        # viewport scale stays independent from effective zoom bounds
 ```
 

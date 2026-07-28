@@ -2,6 +2,24 @@ import type { HeatmapPoint } from "../types"
 
 export const FLOATS_PER_POINT = 3
 
+function assertCoordinate(name: "x" | "y", value: number): void {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`${name} must be a finite number`)
+  }
+}
+
+function assertValue(value: number): void {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError("value must be a non-negative finite number")
+  }
+}
+
+function validatePoint(point: HeatmapPoint): void {
+  assertCoordinate("x", point.x)
+  assertCoordinate("y", point.y)
+  assertValue(point.value ?? 1)
+}
+
 /**
  * Preallocated interleaved (x, y, weight) storage with dirty byte-range
  * tracking. No allocations after the backing array has grown to capacity.
@@ -18,9 +36,7 @@ export class PointStore {
 
   constructor(capacity = 1024) {
     this._minimumCapacity = Math.max(1, Math.ceil(capacity))
-    this.data = new Float32Array(
-      this._minimumCapacity * FLOATS_PER_POINT,
-    )
+    this.data = new Float32Array(this._minimumCapacity * FLOATS_PER_POINT)
     this._bornFrames = new Uint32Array(this._minimumCapacity)
   }
 
@@ -51,6 +67,8 @@ export class PointStore {
   }
 
   setPoints(points: HeatmapPoint[], bornFrame = 0): void {
+    for (const point of points) validatePoint(point)
+
     this._prepareReplacementCapacity(points.length)
     this.count = points.length
 
@@ -82,6 +100,13 @@ export class PointStore {
         "count must be a non-negative integer within the source length",
       )
     }
+    for (let index = 0; index < count; index++) {
+      const offset = index * FLOATS_PER_POINT
+
+      assertCoordinate("x", source[offset]!)
+      assertCoordinate("y", source[offset + 1]!)
+      assertValue(source[offset + 2]!)
+    }
 
     this._prepareReplacementCapacity(count)
     this.data.set(source.subarray(0, count * FLOATS_PER_POINT))
@@ -92,6 +117,8 @@ export class PointStore {
   }
 
   addPoint(point: HeatmapPoint, bornFrame = 0): void {
+    validatePoint(point)
+
     const index = this.count
 
     this._ensureCapacity(index + 1)
@@ -143,8 +170,7 @@ export class PointStore {
     for (let readIndex = 0; readIndex < previousCount; readIndex++) {
       const readOffset = readIndex * FLOATS_PER_POINT
       const age = Math.max(0, currentFrame - this._bornFrames[readIndex]!)
-      const weight =
-        this.data[readOffset + 2]! * Math.pow(retention, age)
+      const weight = this.data[readOffset + 2]! * Math.pow(retention, age)
 
       if (Math.abs(weight) <= minWeight) continue
 
@@ -201,10 +227,7 @@ export class PointStore {
       return
     }
 
-    if (
-      this.capacity <=
-      Math.max(this._minimumCapacity, required * 4)
-    ) {
+    if (this.capacity <= Math.max(this._minimumCapacity, required * 4)) {
       return
     }
 
@@ -215,10 +238,7 @@ export class PointStore {
   }
 
   private _shrinkRetainingData(required: number): void {
-    if (
-      this.capacity <=
-      Math.max(this._minimumCapacity, required * 4)
-    ) {
+    if (this.capacity <= Math.max(this._minimumCapacity, required * 4)) {
       return
     }
 

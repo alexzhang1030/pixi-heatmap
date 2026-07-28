@@ -34,6 +34,18 @@ function makeFilter() {
  * the screen (zoomed into a pixi-viewport, panned halfway off-canvas, ...).
  */
 describe("ColorizeFilter", () => {
+  it("accepts only summed-density mode", () => {
+    expect(
+      () =>
+        new ColorizeFilter({
+          lut: Texture.WHITE,
+          intensity: Texture.WHITE,
+          sprite: new Sprite(Texture.WHITE),
+          mode: 1 as never,
+        }),
+    ).toThrow(/mode.*0/)
+  })
+
   it("owns a uFilterMatrix uniform for frame→intensity mapping", () => {
     const { filter } = makeFilter()
     const uniforms = filter.resources.colorizeUniforms.uniforms

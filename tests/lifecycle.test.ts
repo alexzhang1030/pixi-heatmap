@@ -1,5 +1,5 @@
 import { DOMAdapter } from "pixi.js"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { HeatmapLayer } from "../src/HeatmapLayer"
 
@@ -163,6 +163,43 @@ describe("HeatmapLayer lifecycle", () => {
     expect(renders).toHaveLength(2)
     expect(renders.at(-1)?.clear).toBe(true)
     expect(activeSplatInstances(renders.at(-1)!)).toBe(1)
+    layer.destroy()
+  })
+
+  it("defers direct append master uploads until a full rebuild", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+      maxIntensity: 10,
+      resolution: 1,
+    })
+
+    layer.setRaw(new Float32Array([10, 10, 1, 20, 20, 1]))
+    layer.update(stubRenderer)
+
+    const intensity = Reflect.get(layer, "_intensity") as {
+      write: (
+        source: Float32Array,
+        count: number,
+        dirtyMin: number,
+        dirtyMax: number,
+      ) => void
+    }
+    const write = vi.spyOn(intensity, "write")
+
+    layer.addPoint({ x: 30, y: 30, value: 1 })
+    layer.update(stubRenderer)
+
+    expect(write).toHaveBeenCalledTimes(0)
+
+    layer.setRadius(40)
+    layer.update(stubRenderer)
+
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0]?.slice(1)).toEqual([3, 0, 2])
+    expect(masterWeights(layer)).toEqual([1, 1, 1])
+
     layer.destroy()
   })
 

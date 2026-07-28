@@ -62,16 +62,11 @@ out vec4 finalColor;
 uniform sampler2D uIntensity;
 uniform sampler2D uLut;
 uniform float uMax;
-uniform float uMode;
 
 void main(void)
 {
     vec4 intensity = texture(uIntensity, vIntensityUv);
     float density = intensity.r;
-
-    if (uMode > 0.5) {
-        density = intensity.g > 0.0 ? density / intensity.g : 0.0;
-    }
 
     vec4 color = texture(uLut, vec2(clamp(density / uMax, 0.0, 1.0), 0.5));
 
@@ -96,7 +91,6 @@ struct GlobalFilterUniforms {
 struct ColorizeUniforms {
   uFilterMatrix:mat3x3<f32>,
   uMax:f32,
-  uMode:f32,
 };
 
 @group(0) @binding(0) var<uniform> gfu: GlobalFilterUniforms;
@@ -154,12 +148,8 @@ fn mainFragment(
   @location(1) intensityUv: vec2<f32>,
 ) -> @location(0) vec4<f32> {
 
-    var intensity = textureSample(uIntensity, uIntensitySampler, intensityUv);
-    var density = intensity.r;
-
-    if (colorizeUniforms.uMode > 0.5) {
-        density = select(0.0, density / intensity.g, intensity.g > 0.0);
-    }
+    let intensity = textureSample(uIntensity, uIntensitySampler, intensityUv);
+    let density = intensity.r;
 
     var color = textureSample(uLut, uLutSampler, vec2<f32>(clamp(density / colorizeUniforms.uMax, 0.0, 1.0), 0.5));
 
@@ -181,13 +171,13 @@ export interface ColorizeFilterOptions {
    */
   sprite: Sprite
   max?: number
-  /** 0 = sum mode, 1 = mean mode. */
-  mode?: number
+  /** Summed-density colorization. */
+  mode?: 0
 }
 
 /**
- * Normalizes the accumulated intensity (R channel, divided by the count in G
- * for mean mode) against uMax and maps it through the 256x1 gradient LUT.
+ * Normalizes the accumulated intensity in the R channel against uMax and maps
+ * it through the 256x1 gradient LUT.
  * Output is premultiplied by the LUT alpha, which doubles as the soft
  * visibility threshold.
  */
@@ -195,6 +185,12 @@ export class ColorizeFilter extends Filter {
   private readonly _sprite: Sprite
 
   constructor(options: ColorizeFilterOptions) {
+    const mode = (options as { mode?: number }).mode
+
+    if (mode !== undefined && mode !== 0) {
+      throw new RangeError("ColorizeFilter mode currently supports only 0")
+    }
+
     const gpuProgram = GpuProgram.from({
       vertex: { source: COLORIZE_WGSL, entryPoint: "mainVertex" },
       fragment: { source: COLORIZE_WGSL, entryPoint: "mainFragment" },
@@ -212,7 +208,6 @@ export class ColorizeFilter extends Filter {
         colorizeUniforms: new UniformGroup({
           uFilterMatrix: { value: new Matrix(), type: "mat3x3<f32>" },
           uMax: { value: options.max ?? 10, type: "f32" },
-          uMode: { value: options.mode ?? 0, type: "f32" },
         }),
         uLut: options.lut.source,
         uLutSampler: options.lut.source.style,
@@ -249,12 +244,14 @@ export class ColorizeFilter extends Filter {
     this.resources.colorizeUniforms.uniforms.uMax = value
   }
 
-  get mode(): number {
-    return this.resources.colorizeUniforms.uniforms.uMode as number
+  get mode(): 0 {
+    return 0
   }
 
-  set mode(value: number) {
-    this.resources.colorizeUniforms.uniforms.uMode = value
+  set mode(value: 0) {
+    if (value !== 0) {
+      throw new RangeError("ColorizeFilter mode currently supports only 0")
+    }
   }
 
   setLut(texture: Texture): void {

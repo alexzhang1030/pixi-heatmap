@@ -16,7 +16,7 @@ Pixi bind groups subscribe to every bound texture source and sampler. Destroying
 
 ## Pixi 8.19 WebGPU hardcodes pipeline color format to `bgra8unorm`
 
-`GpuStateSystem.getColorTargets` ignores the active render target's format and the pipeline cache key excludes it. Rendering into an `rgba16float` RT produces invalid command buffers that Dawn **silently drops** — no console error, just nothing rendered. Fixed per-renderer-instance in `src/webgpu-pipeline-format.ts` (`ensureWebgpuPipelineFormats`): the adaptor records the active target format, `getColorTargets` uses it, cache nests per format. If Pixi fixes this upstream, the shim can go.
+`GpuStateSystem.getColorTargets` ignores the active render target's format and the pipeline cache key excludes it. Rendering into an `rgba16float` RT produces invalid command buffers that Dawn **silently drops** — no console error, just nothing rendered. Fixed per-renderer-instance in `src/webgpu-pipeline-format.ts` (`ensureWebgpuPipelineFormats`): the adaptor records the active target format, `getColorTargets` uses it, cache nests per format. Startup validates the private renderer shape tested with PixiJS 8.19 and raises a targeted compatibility error when that shape changes. An upstream format-aware cache makes the shim removable.
 
 ## Instance chunks balance driver safety, draw calls, and memory
 
@@ -30,7 +30,7 @@ Nuxt 4.5 currently reaches `brace-expansion@2.1.2` through `nitropack → archiv
 
 ## Browser probes use demo-specific hooks
 
-The docs page runs several independent Pixi applications: `window.__playground` owns the Playground, `window.__hm` owns the viewport map, and `window.__earth` owns the billion-point demo. Browser checks scope controls and stats to the matching section, then wait for the hook's `backend` or `mode` to confirm an asynchronous rebuild. A page-wide first-button query paired with `window.__hm` once made a claimed Playground WebGPU check exercise the WebGL viewport app.
+The docs page runs several independent Pixi applications: `window.__playground` owns the Playground, `window.__hm` owns the viewport map, and `window.__earth` owns the billion-point demo. Browser checks scope controls and stats to the matching section, then wait for the hook's `backend` or `mode` to confirm an asynchronous rebuild. A page-wide first-button query paired with `window.__hm` once made a claimed Playground WebGPU check exercise the WebGL viewport app. Pixel verification waits for network idle before scrolling the lazy Playground into view, waits for a new heatmap UID only when the backend changes, and gates readback on a populated RT.
 
 ## Pixi's WebGPU declarations overlap TypeScript 6 and 7
 
@@ -58,16 +58,31 @@ Pixi v8 consumes `blendMode` from a render group's **children**, not from the ro
 
 The decay pass once became a child of a shared "frame" container (to fuse the frame into one `renderer.render()`). On WebGPU its draw then silently did nothing — while `clear: true` still wiped the ping-pong target every frame, so the trail collapsed to the latest splat. The same structure renders fine on WebGL, and the same mesh unparented works on both. Lesson: keep render roots stable and unparented; per-frame `renderer.render()` targets must own their containers. (Found by bisect: fused decay+staging, decay-as-child, decay-as-root-but-parented all failed on WebGPU only; unparenting restored the comet trail. Root cause inside pixi's render-group/transform path was not further isolated — the structural rule is what we rely on.)
 
-## Latest-wins worker queues: results must pair with their own job
+## Worker requests need immutable identity and owner-held coverage
 
-`WorkerAggregator` once kept a single `_onDone` slot overwritten by each submit; an in-flight job's result was then delivered to the *latest* submitter's callback, whose captured `end` advanced the layer's tail cursor past points never aggregated — permanent silent loss. Callbacks now travel with the in-flight job (`src/data/worker/bridge.ts`). Related traps in the same flow:
+The previous latest-wins bridge paired an in-flight result with a newer callback, advancing the aggregation cursor past untouched points. A later lazy pending factory mixed an older cell-size closure with the current store and epoch. The current contract lives across `HeatmapLayer` and `WorkerAggregator`:
 
-- Never hand the worker a **live view** into the store buffer: a pending job that copies at run time reads stale data once the store reallocates. Jobs are built self-contained (sliced copy) by a factory evaluated at *send* time.
-- Pending results between frames need a **queue**, not a slot: a fast worker delivers several results per frame gap, and a slot drops all but the last while the cursor advances.
-- Advance the coverage cursor at *landing* time; jobs sent while an earlier one is in flight then start where it ends instead of double-covering its tail.
-- The sync fallback path must copy out of its shared scratch buffer before queueing — a second submit in the same frame would overwrite the first result.
+- `WorkerAggregator` owns one in-flight request and copies its source range into one transferable buffer during `submit()`. Raw and centroid jobs compact within input-sized capacity; continuous jobs reserve twice the source capacity and move their raw blend backward before writing grid nodes.
+- Every immutable request captures `kind`, `start`, `end`, generation, source identity, configuration key, strategy, cell size, and bounds.
+- `HeatmapLayer` owns desired and covered ends. A busy bridge returns `false`, leaving the desired end ready for submission after the current result lands.
+- Completion and frame-boundary application require generation, source identity, and configuration key to match current state for synchronized results. A complete continuous result from the current source may serve as a render-only zoom intermediate while a radius-following replacement is pending; append, fixed-cell, resized, and partial results retain strict configuration matching.
+- `coveredEnd < desiredEnd` schedules the remaining tail. `tests/worker-integration.test.ts` pins an append arriving during an initial full job and a cell-size change arriving during a zoom job.
+- Pending results between frames use a queue so multiple synchronous completions retain their own buffers and metadata.
+- The sync fallback copies shared scratch output into a bounded result pool before queueing.
 
-The sync copy uses a bounded reusable pool. A direct `Float32Array.slice()` here creates steady garbage for inline streaming aggregation.
+Transfer buffers use best-fit reuse under a 64 MiB total retention cap. Inline results use a four-buffer best-fit pool.
+
+## Incremental centroid batches need a settled full rebase
+
+Two points in one cell form one centroid in a full aggregation and two splats when they arrive in separate append batches. Immediate append splats preserve streaming responsiveness. A 75 ms idle deadline then submits one full aggregation and atomically replaces the field, giving the same settled output for the same source sequence across batch boundaries. `tests/worker-integration.test.ts` pins the append splat followed by the one-centroid replacement.
+
+## Direct append uploads stay in staging until a rebuild
+
+Pixi `Buffer.update(size)` uploads from byte zero because this path has no destination offset. Updating a 500k-point master chunk for one tail point therefore uploads the complete prefix. Stable direct append frames now stage the dirty tail only and mark master instance buffers stale. Radius, resize, normalization, and replacement rebuilds synchronize the complete master buffer once from `PointStore`; `tests/lifecycle.test.ts` pins this transition.
+
+## Colorization exposes summed density
+
+The earlier mean mode divided `R = k² × value` by `G = value`, producing `1` at the center of every isolated point and adding denominator weight across the square quad. The public mode now exposes summed density exclusively. R carries `Σ(k² × value)`, G carries diagnostic raw weight inside the circular fragment support, and colorization reads R.
 
 ## Generation stamps must wrap inside the `Int32Array` domain
 
@@ -93,19 +108,23 @@ Refined corrections can move the whole LUT domain in one frame. Float accumulati
 
 ## Zoom tracking reads the current global transform
 
-Pixi refreshes `worldTransform` during render traversal, so a prerender listener can observe the previous frame after its parent scale changes. `HeatmapLayer` reads parented transforms through `getGlobalTransform()` before deriving zoom, which synchronizes the effective radius and re-splat on the first rendered frame. The default aggregation cell follows `effectiveRadius / 4`; its zoom rebuild runs at 16 ms frame cadence while the current accumulation texture stays visible. Worker backpressure retains the latest requested cell size and lets completed intermediate levels land during the gesture. Each result carries its captured cell size so auto-intensity samples enter the radius cache only when the result matches the current level. `scripts/check-playground-continuous-aggregation.mjs` drives a 16 ms wheel stream and verifies final-frame convergence before the settled window.
+Pixi refreshes `worldTransform` during render traversal, so a prerender listener can observe the previous frame after its parent scale changes. `HeatmapLayer` reads parented transforms through `getGlobalTransform()` before deriving zoom, which synchronizes the effective radius and re-splat on the first rendered frame. The default aggregation cell follows `effectiveRadius / 4`; its zoom rebuild runs at 16 ms frame cadence. Worker backpressure leaves the current request immutable while the layer retains the desired cell size. A complete continuous result with matching generation and source identity can replace the render master as an intermediate LOD during that wait. Append results retain strict configuration matching. The matching configuration result completes synchronization. Auto-intensity samples enter the radius cache when a result's captured cell size matches the current level. `scripts/check-playground-continuous-aggregation.mjs` drives a 16 ms wheel stream and verifies final-frame convergence before the settled window.
+
+Holding the previous accumulation texture through a continuous zoom scales its old kernel with the viewport. The replacement frame then restores the screen-stable kernel and can create a large luminance pulse. The 16,385-point Playground fixture measured `0.3612` for this transition. Re-splatting the complete master at the live radius reduces the measured pulse to `0.0334` while preserving immutable worker identity. `scripts/check-playground-zoom-flicker.mjs` reads adjacent WebGL frames around the public wheel gesture and enforces a `0.04` pulse budget.
+
+Auto zoom derives one scalar from the transformed local x-axis. Uniform scale plus rotation preserves circular kernels and matches pixi-viewport. Non-uniform scale and skew require anisotropic radius support for screen-space circularity; current compensation follows that x-axis scalar.
 
 ## Radius-following centroid bins jump at cell boundaries
 
 Hard centroid bins map each point through `floor(position / cellSize)`. A continuously changing cell size can split or merge many bins in one frame, moving their weighted centroids discretely. The visual regression fixture crosses one shared boundary by changing zoom from `0.99999` to `1.0`; the hard source changed from 190 to 380 splats and produced a `0.7086` frame residual.
 
-Radius-following datasets up to 16,384 points retain raw splats throughout zoom and skip Worker re-aggregation. Larger datasets use bilinear weights over four surrounding grid nodes, then ease into raw splats as the theoretical node-to-source ratio moves from `0.75` to `1.0`. The reverted `f42f8d4` dual-texture experiment displayed adjacent aggregation grids together for 80 ms and amplified the movement as ghosted contours. A single accumulation field remains visible for each frame. `scripts/check-zoom-visual-stability.mjs` decodes `extract.base64()` through a 2D canvas; the small-data path matches raw rendering with `0` reference error and `0` transition residual on WebGL and WebGPU. `scripts/check-playground-continuous-aggregation.mjs` verifies stable source identity at 12,247 points and the frame-cadenced Worker path at 50,000 points.
+Radius-following datasets up to 16,384 points retain raw splats throughout zoom and skip Worker re-aggregation. Larger datasets use bilinear weights over four surrounding grid nodes, then ease into raw splats as the actual occupied-node-to-source ratio moves from `0.75` to `1.0`. A full-bounds theoretical ratio made the clustered 149,994-point viewport source enter the raw blend while its occupied grid still compressed strongly; reverse zoom then crossed between fields with very different half-float peaks. The viewport regression measured a `5.328` adjacent-frame luminance pulse and two empty sampled frames. Occupied-node blending plus same-source intermediate LODs reduces repeated runs to `0.076–0.079`, keeps at least 1,070 sampled pixels active, and returns to the exact baseline field after settling. `scripts/check-viewport-zoom-flicker.mjs` drives the public pixi-viewport wheel plugin through 14-frame zoom-in and zoom-out gestures with a `0.08` pulse budget. The reverted `f42f8d4` dual-texture experiment displayed adjacent aggregation grids together for 80 ms and amplified the movement as ghosted contours. A single accumulation field remains visible for each frame. `scripts/check-zoom-visual-stability.mjs` decodes `extract.base64()` through a 2D canvas; the small-data path matches raw rendering with `0` reference error and `0` transition residual on WebGL and WebGPU. `scripts/check-playground-continuous-aggregation.mjs` verifies stable source identity at 12,247 points and the frame-cadenced Worker path at 50,000 points.
 
 Extreme zoom-out can expand the effective local radius and its derived aggregation cell until separate regions merge. Configure `minZoom` to cap that growth; `maxZoom` provides the matching upper bound for zoom-in. The clamp applies to the heatmap's effective zoom, while the viewport keeps its own visual scale range.
 
-## Adaptive resize waits for zoom aggregation
+## Target resize switches on a populated replacement frame
 
-`_resizeTargets()` binds a freshly created accumulation texture to the colorize mesh. A zoom aggregation replacement may still be preparing its master splat buffers at that moment. Applying both transitions in one update exposes the empty target for one outer render, producing a full gray flash. Adaptive scale changes now wait while zoom aggregation is scheduled, running, or backed by stale append buffers. The replacement splats into the populated target first; the following frame resizes and immediately performs a complete splat.
+`_resizeTargets()` binds a freshly created accumulation texture to the colorize mesh. An aggregation replacement may still be preparing its master splat buffers at that moment. Adaptive scaling and public `resize()` keep the populated target bound through the wait, then create and fill the resized target during the completed replacement frame. `tests/worker-integration.test.ts` pins the target identity across the wait and its switch on the full-splat render.
 
 ## rgba16float fractional additions plateau at binary16 precision steps
 
@@ -117,7 +136,7 @@ The half-float RT clamps representable values at ~65504; a point (or aggregated 
 
 ## `setPoints()` every frame starves worker aggregation
 
-`setPoints` bumps the store epoch and drops in-flight aggregation results; a worker result always lands at least one frame after submission, so per-frame replacement makes every result stale and leaves the field empty. Synchronous per-frame snapshots use `worker: false`. Worker-backed replacement feeds leave a delivery window between snapshots; the Earth demo uses a 100 ms interval for its ~5k active cells. Append-only streams use `addPoint`, which keeps the epoch stable.
+`setPoints` bumps source identity and aggregation generation; a worker result always lands at least one frame after submission, so per-frame replacement makes every result stale and leaves the field empty. Synchronous per-frame snapshots use `worker: false`. Worker-backed replacement feeds leave a delivery window between snapshots; the Earth demo uses a 100 ms interval for its ~5k active cells. Append-only streams use `addPoint`, which retains source identity and extends desired coverage.
 
 ## Earth stress-demo clarity depends on a 4 px screen-stable kernel
 

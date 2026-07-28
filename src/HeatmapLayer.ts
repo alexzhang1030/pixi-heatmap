@@ -47,6 +47,7 @@ const UNORM8_HALF_STEP = 0.5 / 255
 const SYNC_RESULT_POOL_LIMIT = 4
 const SYNC_RESULT_MIN_POINTS = 1024
 const AUTO_MAX_SETTLE_MS = 150
+const AGGREGATION_REBASE_SETTLE_MS = 75
 const ZOOM_AGGREGATION_INTERVAL_MS = 16
 const AUTO_MAX_SAMPLE_LIMIT = 128
 const AUTO_MAX_CALIBRATION_RADIUS_RATIOS = [0.25, 0.5, 2, 4] as const
@@ -59,10 +60,17 @@ interface AutoMaxSample {
   value: number
 }
 
-interface PendingResult {
+interface AggregationIdentity {
+  generation: number
+  sourceVersion: number
+  configKey: string
+}
+
+interface SplatResult {
   data: Float32Array
   count: number
   append: boolean
+  strategy: AggregationStrategy
   preserveAutoMaxSamples: boolean
   /** Cell size used to build this result, for matching zoom refinements. */
   aggregationCellSize: number
@@ -70,6 +78,8 @@ interface PendingResult {
   end: number
   release: ReleaseFn | null
 }
+
+type PendingResult = AggregationIdentity & SplatResult
 
 function detectAccumulationFormat(renderer: Renderer): AccumulationFormat {
   const gl = (renderer as { gl?: unknown }).gl
@@ -153,32 +163,37 @@ export class HeatmapLayer extends Container {
   private _incrementalMin = -1
   private _incrementalMax = -1
   /**
-   * Aggregation results that have landed (worker callback or sync path) but
-   * not yet been applied. A queue, not a slot: the worker can deliver more
-   * than one result between frames, and a single-slot field silently drops
-   * every result but the last while their tails advance — permanent loss.
+   * Aggregation results that have landed through the worker callback or sync
+   * path and will be applied at the next frame boundary. Each result retains
+   * its own range metadata and buffer until that boundary.
    */
   private readonly _pendingResults: PendingResult[] = []
   /** Append results drained this frame, waiting to be splatted in _render. */
-  private readonly _pendingSplats: PendingResult[] = []
+  private readonly _pendingSplats: SplatResult[] = []
   private _appendsSinceSync = false
   /**
-   * Points below this index are covered by a landed aggregation result;
-   * append aggregation jobs always start here, never at the dirty-range
-   * start, so worker jobs dropped by the latest-wins queue are re-covered by
-   * the next submission instead of silently losing points. Advanced when a
-   * result lands (not when it is splatted) so a job sent while an earlier
-   * one is in flight starts where the earlier one ends instead of
-   * re-aggregating — and double-splatting — its tail.
+   * Points below this index are covered by an applied aggregation result;
+   * append aggregation jobs start here so work accumulated during worker
+   * backpressure remains covered. Frame-boundary application advances the
+   * cursor before rendering, and the desired end retains any later source
+   * tail.
    */
   private _aggTailStart = 0
-  /**
-   * Bumped every time the store is replaced wholesale (setPoints/clear).
-   * Worker results carrying an older epoch are stale — they describe a
-   * dataset that no longer exists — and must be dropped, never splatted.
-   */
-  private _epoch = 0
+  /** Current store end that aggregation must eventually cover. */
+  private _aggregationDesiredEnd = 0
+  /** A mutation arrived while matching aggregation work could not run. */
+  private _aggregationNeedsResubmit = false
+  /** Idle deadline for reconciling incremental batches into one full field. */
+  private _aggregationRebaseDueAt = 0
+  /** Dataset identity; tail appends retain it, wholesale replacement bumps it. */
+  private _sourceVersion = 0
+  /** Aggregation configuration identity for cell/bounds/strategy changes. */
+  private _aggregationGeneration = 0
   private _rtDirty = true
+  private _targetResizePending = false
+  private _masterSplatBuffersStale = false
+  /** Zoom replacements may re-splat a complete prior master at current radius. */
+  private _resplatAggregationMasterWhilePending = false
   private _autoZoom = true
   private _lastAutoMaxEstimate = Number.NEGATIVE_INFINITY
   private _autoMaxPending = false
@@ -226,7 +241,6 @@ export class HeatmapLayer extends Container {
       lut: this._lutTexture,
       intensity: Texture.WHITE,
       max: this._maxIntensity,
-      mode: this._options.aggregationMode === "mean" ? 1 : 0,
     })
     this.addChild(this._colorize.mesh)
     this._colorize.mesh.renderable = false
@@ -279,6 +293,7 @@ export class HeatmapLayer extends Container {
 
   setPoints(points: HeatmapPoint[]): void {
     this._store.setPoints(points, this._decayFrame)
+    this._sourceVersion++
     this._resetAggregationSync()
     this._fullSplatNeeded = true
     if (points.length === 0) {
@@ -291,12 +306,14 @@ export class HeatmapLayer extends Container {
   /**
    * Replaces the dataset from interleaved `(x, y, weight)` triples. This is
    * the allocation-light path for binary datasets and high-volume updates.
+   * Coordinates are finite and weights are finite and non-negative.
    */
   setRaw(
     points: Float32Array,
     count: number = Math.floor(points.length / 3),
   ): void {
     this._store.setRaw(points, count, this._decayFrame)
+    this._sourceVersion++
     this._resetAggregationSync()
     this._fullSplatNeeded = true
     if (count === 0) {
@@ -313,6 +330,15 @@ export class HeatmapLayer extends Container {
         : this._decayFrame
 
     this._store.addPoint(point, bornFrame)
+    if (this._options.aggregation && this._options.decay === 0) {
+      this._resplatAggregationMasterWhilePending = false
+      this._aggregationDesiredEnd = this._store.count
+      this._aggregationNeedsResubmit = true
+      if (this._aggregationStrategy() !== "raw") {
+        this._aggregationRebaseDueAt =
+          performance.now() + AGGREGATION_REBASE_SETTLE_MS
+      }
+    }
     this._clearAutoMaxSamples()
     this._autoMaxSourceComplete = false
     this._syncColorizeVisibility()
@@ -320,12 +346,15 @@ export class HeatmapLayer extends Container {
 
   clear(): void {
     this._store.clear()
+    this._sourceVersion++
     this._resetAggregationSync()
     this._prepareEmptyField()
   }
 
   private _prepareEmptyField(): void {
     this._intensity.clear()
+    this._masterSplatBuffersStale = false
+    this._resplatAggregationMasterWhilePending = false
     this._incrementalMin = -1
     this._incrementalMax = -1
     this._fullSplatNeeded = true
@@ -341,13 +370,12 @@ export class HeatmapLayer extends Container {
   }
 
   /**
-   * Resets the append-aggregation cursor and drops any in-flight or queued
-   * aggregation results. Required whenever the store is replaced wholesale:
-   * `_aggTailStart` indexes into the *current* dataset, and a pending result
-   * aggregated from the previous one must never be splatted onto it.
+   * Resets aggregation coverage and invalidates results from earlier source
+   * or configuration generations. `_aggTailStart` and
+   * `_aggregationDesiredEnd` always index into the current dataset.
    */
   private _resetAggregationSync(): void {
-    this._epoch++
+    this._aggregationGeneration++
     this._releasePending()
     this._clearAutoMaxSource()
     this._clearAutoMaxSamples()
@@ -359,7 +387,11 @@ export class HeatmapLayer extends Container {
     this._preserveAutoMaxOnNextFullAggregation = false
     this._fullAggregationPending = false
     this._aggTailStart = 0
+    this._aggregationDesiredEnd = this._store.count
+    this._aggregationNeedsResubmit = this._store.count > 0
+    this._aggregationRebaseDueAt = 0
     this._appendsSinceSync = false
+    this._resplatAggregationMasterWhilePending = false
   }
 
   private _releasePending(): void {
@@ -486,9 +518,9 @@ export class HeatmapLayer extends Container {
    * Zoom-stable density: `zoom` is the display scale the layer is shown at,
    * and the effective kernel radius is `radius / zoom`, so blobs keep a
    * constant on-screen size at any zoom level. By default the layer tracks
-   * the scale of its own worldTransform every update(), so nesting it inside
-   * a pixi-viewport (or any scaled/rotated parent) just works — panning and
-   * rotating need nothing, and zooming keeps the on-screen density stable.
+   * the uniform scale of its own worldTransform every update(), so nesting
+   * it inside a pixi-viewport or uniformly scaled/rotated parent keeps the
+   * on-screen density stable.
    * With `maxIntensity: "auto"` the normalization follows the radius change
    * too (throttled while the zoom is moving).
    * Calling setZoom() switches off that tracking and pins the zoom manually.
@@ -603,11 +635,16 @@ export class HeatmapLayer extends Container {
     if (radius === this._options.radius) return
 
     this._options.radius = radius
-    this._syncRadius()
+    const aggregationCellChanged = this._syncRadius()
     const now = performance.now()
 
     this._rescaleAutoMaxForRadius()
-    if (this._options.aggregation && this._store.count > 0) {
+    if (
+      this._options.aggregation &&
+      this._store.count > 0 &&
+      aggregationCellChanged &&
+      this._aggregationStrategy() !== "raw"
+    ) {
       this._resetAggregationSync()
       this._appendsSinceSync = true
     } else {
@@ -663,7 +700,15 @@ export class HeatmapLayer extends Container {
     this._options.height = height
     this._aggregationBounds.width = width
     this._aggregationBounds.height = height
-    this._resizeTargets()
+    if (
+      this._options.aggregation &&
+      this._store.count > 0 &&
+      this._aggregationStrategy() === "continuous"
+    ) {
+      this._resetAggregationSync()
+      this._appendsSinceSync = true
+    }
+    this._targetResizePending = this._rt !== null
     this._fullSplatNeeded = true
   }
 
@@ -771,11 +816,9 @@ export class HeatmapLayer extends Container {
         }
       } else if (this._options.aggregation) {
         // Pure tail appends aggregate among themselves and splat additively
-        // onto the existing field — a full clear+re-splat per batch would
-        // reset any decayed history and visibly flash. Jobs start at
-        // _aggTailStart (not dirtyMin) so points from jobs dropped by the
-        // worker's latest-wins queue are re-covered. Everything else
-        // re-aggregates the whole store.
+        // onto the existing field. Jobs start at _aggTailStart so work that
+        // arrived during worker backpressure remains covered. Replacement
+        // updates aggregate the whole store.
         const incremental =
           this._store.appendOnly &&
           !this._fullSplatNeeded &&
@@ -786,12 +829,20 @@ export class HeatmapLayer extends Container {
           incremental,
         )
       } else {
-        this._intensity.write(
-          this._store.data,
-          this._store.count,
-          dirtyMin,
-          dirtyMax,
-        )
+        const incrementalAppend =
+          this._store.appendOnly && !this._fullSplatNeeded
+
+        if (incrementalAppend) {
+          this._masterSplatBuffersStale = true
+        } else {
+          this._intensity.write(
+            this._store.data,
+            this._store.count,
+            dirtyMin,
+            dirtyMax,
+          )
+          this._masterSplatBuffersStale = false
+        }
         this._trackIncremental(dirtyMin, dirtyMax)
         this._updateAutoMaxThrottled()
       }
@@ -800,7 +851,9 @@ export class HeatmapLayer extends Container {
     }
 
     this._applyPendingResult()
+    this._scheduleAggregationRebase(now)
     this._render(renderer)
+    this._submitUncoveredAggregation()
   }
 
   private _render(renderer: Renderer): void {
@@ -842,16 +895,36 @@ export class HeatmapLayer extends Container {
         (this._appendsSinceSync || this._fullAggregationPending) &&
         this._store.count > 0
       ) {
-        // Keep the current RT visible while a replacement aggregation is in
-        // flight. Appended master buffers need one full aggregation first;
-        // its splat replaces the RT only after the result lands.
+        // Zoom replacements re-splat the last complete master at the current
+        // radius while the worker prepares the current aggregation grid.
+        // Appended master buffers wait for a full aggregation result.
         if (this._appendsSinceSync) {
           const preserveAutoMaxSamples =
             this._preserveAutoMaxOnNextFullAggregation
 
           this._submitAggregation(0, false, preserveAutoMaxSamples)
         }
+        if (this._resplatAggregationMasterWhilePending) {
+          this._fullSplatNeeded = false
+          this._incrementalMin = -1
+          this._incrementalMax = -1
+          this._setFrameChildren(true, false)
+          this._frameRenderOptions.target = this._rt!
+          this._frameRenderOptions.clear = true
+          renderer.render(this._frameRenderOptions)
+          this._rtDirty = false
+        }
       } else {
+        if (this._masterSplatBuffersStale) {
+          this._intensity.write(
+            this._store.data,
+            this._store.count,
+            0,
+            this._store.count - 1,
+          )
+          this._masterSplatBuffersStale = false
+        }
+        if (this._targetResizePending) this._resizeTargets()
         this._fullSplatNeeded = false
         this._incrementalMin = -1
         this._incrementalMax = -1
@@ -953,19 +1026,22 @@ export class HeatmapLayer extends Container {
 
   private _aggregateDecayAppend(dirtyMin: number, dirtyMax: number): void {
     const count = dirtyMax - dirtyMin + 1
+    const strategy = this._aggregationStrategy()
 
-    this._ensureAggregationOutput(count)
+    this._ensureAggregationOutput(count, strategy)
 
     const outCount = this._aggregatePoints(
       this._store.data.subarray(dirtyMin * 3),
       count,
       this._aggOut,
+      strategy,
     )
 
     this._pendingSplats.push({
       data: this._aggOut,
       count: outCount,
       append: true,
+      strategy,
       preserveAutoMaxSamples: false,
       aggregationCellSize: this._options.aggregationCellSize,
       end: this._store.count,
@@ -986,7 +1062,8 @@ export class HeatmapLayer extends Container {
       1 - this._options.decay,
       this._decayPruneThreshold(),
     )
-    this._epoch++
+    this._sourceVersion++
+    this._aggregationGeneration++
     this._releasePending()
     this._aggTailStart = this._store.count
     this._appendsSinceSync = false
@@ -1004,6 +1081,7 @@ export class HeatmapLayer extends Container {
     }
 
     this._intensity.write(data, count, 0, count - 1)
+    this._masterSplatBuffersStale = false
     this._updateAutoMax(data, count)
     this._syncColorizeVisibility()
     this._lastDecayCompactionFrame = this._decayFrame
@@ -1034,9 +1112,11 @@ export class HeatmapLayer extends Container {
     return encodedThreshold / Math.max(this._intensity.weightScale, 1e-12)
   }
 
-  private _ensureAggregationOutput(count: number): void {
-    const outputCount =
-      this._aggregationStrategy() === "continuous" ? count * 2 : count
+  private _ensureAggregationOutput(
+    count: number,
+    strategy: AggregationStrategy = this._aggregationStrategy(),
+  ): void {
+    const outputCount = strategy === "continuous" ? count * 2 : count
 
     if (this._aggOut.length < outputCount * 3) {
       this._aggOut = new Float32Array(outputCount * 3)
@@ -1061,14 +1141,31 @@ export class HeatmapLayer extends Container {
     append: boolean,
     preserveAutoMaxSamples = false,
   ): void {
-    if (!append && this._fullAggregationPending) return
+    this._aggregationDesiredEnd = Math.max(
+      this._aggregationDesiredEnd,
+      this._store.count,
+    )
+    if (!append && this._fullAggregationPending) {
+      this._aggregationNeedsResubmit = true
+
+      return
+    }
 
     const { aggregationCellSize } = this._options
+    const strategy = this._aggregationStrategy()
+    const configKey = this._aggregationConfigKey()
+    const jobStart = append ? start : 0
+    const end = this._store.count
+    const count = end - jobStart
 
     // Nothing new to aggregate (also guards a cursor left stale by paths
     // that bypassed _resetAggregationSync).
-    if (this._store.count - start <= 0) return
-    if (!append) this._fullAggregationPending = true
+    if (count <= 0) {
+      this._aggregationNeedsResubmit =
+        this._aggTailStart < this._aggregationDesiredEnd
+
+      return
+    }
 
     if (
       !this._aggregator &&
@@ -1087,71 +1184,85 @@ export class HeatmapLayer extends Container {
     }
 
     if (this._aggregator) {
-      // The factory runs at send time (a queued pending job may run several
-      // frames after submission): it reads the CURRENT tail cursor and
-      // exposes the current store slice to WorkerAggregator, which copies it
-      // once into a transferable buffer before returning from submit.
-      const makeJob = () => {
-        const jobStart = append ? this._aggTailStart : 0
-        const count = this._store.count - jobStart
+      const request = {
+        data: this._store.data.subarray(jobStart * 3, end * 3),
+        count,
+        cellSize: aggregationCellSize,
+        strategy,
+        width: this._options.width,
+        height: this._options.height,
+        kind: append ? "append" as const : "full" as const,
+        start: jobStart,
+        end,
+        generation: this._aggregationGeneration,
+        sourceVersion: this._sourceVersion,
+        configKey,
+      }
+      const submitted = this._aggregator.submit(
+        request,
+        (out, outCount, completed) => {
+          if (completed.kind === "full") {
+            this._fullAggregationPending = false
+          }
+          const completedAppend = completed.kind === "append"
+          const renderableZoomIntermediate = this._isRenderableZoomIntermediate(
+            completed,
+            completedAppend,
+            completed.end,
+            completed.strategy,
+          )
 
-        if (count <= 0) return null
+          if (
+            !this._isCurrentAggregationIdentity(completed) &&
+            !renderableZoomIntermediate
+          ) {
+            this._invalidateAggregationResult()
+            this._aggregator?.release(out.buffer as ArrayBuffer)
 
-        return {
-          data: this._store.data.subarray(jobStart * 3, (jobStart + count) * 3),
-          count,
-          cellSize: aggregationCellSize,
-          strategy: this._aggregationStrategy(),
-          width: this._options.width,
-          height: this._options.height,
-          end: this._store.count,
-          epoch: this._epoch,
-        }
+            return
+          }
+
+          this._pendingResults.push({
+            data: out,
+            count: outCount,
+            append: completedAppend,
+            strategy: completed.strategy,
+            preserveAutoMaxSamples,
+            aggregationCellSize: completed.cellSize,
+            end: completed.end,
+            generation: completed.generation,
+            sourceVersion: completed.sourceVersion,
+            configKey: completed.configKey,
+            release: () => this._aggregator?.release(out.buffer as ArrayBuffer),
+          })
+        },
+      )
+
+      if (!submitted) {
+        this._aggregationNeedsResubmit = true
+
+        return
       }
 
-      this._aggregator.submit(makeJob, (out, outCount, end, epoch) => {
-        if (epoch !== this._epoch) {
-          // Store was replaced while this job was in flight — the result
-          // describes a dataset that no longer exists. Return the buffer
-          // to the pool and drop it.
-          this._aggregator?.release(out.buffer as ArrayBuffer)
-
-          return
-        }
-
-        if (!append) this._fullAggregationPending = false
-        // Advance coverage at landing time: the next job to send starts
-        // here, so it neither loses nor re-aggregates this tail.
-        this._aggTailStart = Math.max(this._aggTailStart, end)
-        this._pendingResults.push({
-          data: out,
-          count: outCount,
-          append,
-          preserveAutoMaxSamples,
-          aggregationCellSize,
-          end,
-          release: () => this._aggregator?.release(out.buffer as ArrayBuffer),
-        })
-      })
+      if (!append) this._fullAggregationPending = true
+      this._aggregationNeedsResubmit = false
 
       return
     }
 
-    const count = this._store.count - start
-
-    this._ensureAggregationOutput(count)
+    this._aggregationNeedsResubmit = false
+    this._ensureAggregationOutput(count, strategy)
 
     const outCount = this._aggregatePoints(
-      this._store.data.subarray(start * 3),
+      this._store.data.subarray(jobStart * 3, end * 3),
       count,
       this._aggOut,
+      strategy,
     )
 
-    const end = this._store.count
     const resultData = this._takeSyncResult(outCount)
 
     resultData.set(this._aggOut.subarray(0, outCount * 3))
-    this._aggTailStart = Math.max(this._aggTailStart, end)
     this._pendingResults.push({
       // Copy out of the shared scratch buffer: a second sync submit in the
       // same frame (e.g. a full re-aggregation behind an append) needs an
@@ -1159,11 +1270,124 @@ export class HeatmapLayer extends Container {
       data: resultData,
       count: outCount,
       append,
+      strategy,
       preserveAutoMaxSamples,
       aggregationCellSize,
       end,
+      generation: this._aggregationGeneration,
+      sourceVersion: this._sourceVersion,
+      configKey,
       release: () => this._releaseSyncResult(resultData),
     })
+  }
+
+  private _aggregationConfigKey(): string {
+    const strategy = this._aggregationStrategy()
+
+    if (strategy === "raw") {
+      return `${this._aggregationGeneration}:raw`
+    }
+    if (strategy === "centroid") {
+      return [
+        this._aggregationGeneration,
+        strategy,
+        this._options.aggregationCellSize,
+      ].join(":")
+    }
+
+    return [
+      this._aggregationGeneration,
+      strategy,
+      this._options.aggregationCellSize,
+      this._options.width,
+      this._options.height,
+    ].join(":")
+  }
+
+  private _isCurrentAggregationIdentity(
+    identity: AggregationIdentity,
+  ): boolean {
+    return (
+      this._isCurrentAggregationSource(identity) &&
+      identity.configKey === this._aggregationConfigKey()
+    )
+  }
+
+  private _isCurrentAggregationSource(identity: AggregationIdentity): boolean {
+    return (
+      identity.generation === this._aggregationGeneration &&
+      identity.sourceVersion === this._sourceVersion
+    )
+  }
+
+  private _isRenderableZoomIntermediate(
+    identity: AggregationIdentity,
+    append: boolean,
+    end: number,
+    strategy: AggregationStrategy,
+  ): boolean {
+    return (
+      this._aggregationZoomPending &&
+      this._aggregationCellSizeFollowsRadius &&
+      !append &&
+      strategy === "continuous" &&
+      this._aggregationStrategy() === "continuous" &&
+      end === this._store.count &&
+      this._isCurrentAggregationSource(identity)
+    )
+  }
+
+  private _invalidateAggregationResult(): void {
+    if (this._aggregationZoomPending) {
+      this._updateZoomAggregation()
+    } else {
+      this._aggTailStart = 0
+      this._appendsSinceSync = this._store.count > 0
+      this._fullSplatNeeded = true
+    }
+    this._aggregationNeedsResubmit = this._store.count > 0
+  }
+
+  private _submitUncoveredAggregation(): void {
+    if (
+      !this._options.aggregation ||
+      this._options.decay > 0 ||
+      !this._aggregationNeedsResubmit ||
+      this._fullAggregationPending ||
+      this._aggregationZoomPending ||
+      this._store.count === 0
+    ) {
+      return
+    }
+
+    if (this._aggTailStart >= this._aggregationDesiredEnd) {
+      this._aggregationNeedsResubmit = false
+
+      return
+    }
+
+    const append = this._aggTailStart > 0 && !this._fullSplatNeeded
+
+    this._submitAggregation(append ? this._aggTailStart : 0, append)
+  }
+
+  private _scheduleAggregationRebase(now: number): void {
+    if (
+      this._aggregationRebaseDueAt === 0 ||
+      now < this._aggregationRebaseDueAt ||
+      !this._appendsSinceSync ||
+      this._aggregationStrategy() === "raw" ||
+      this._fullAggregationPending ||
+      this._aggregator?.busy ||
+      this._aggTailStart < this._aggregationDesiredEnd
+    ) {
+      return
+    }
+
+    this._aggregationRebaseDueAt = 0
+    this._aggTailStart = 0
+    this._aggregationNeedsResubmit = true
+    this._fullSplatNeeded = true
   }
 
   private _takeSyncResult(count: number): Float32Array {
@@ -1199,9 +1423,8 @@ export class HeatmapLayer extends Container {
     data: Float32Array,
     count: number,
     out: Float32Array,
+    strategy: AggregationStrategy = this._aggregationStrategy(),
   ): number {
-    const strategy = this._aggregationStrategy()
-
     if (strategy === "raw") {
       out.set(data.subarray(0, count * 3))
 
@@ -1257,6 +1480,31 @@ export class HeatmapLayer extends Container {
     const results = this._pendingResults
 
     for (const result of results) {
+      const currentIdentity = this._isCurrentAggregationIdentity(result)
+      const renderableZoomIntermediate = this._isRenderableZoomIntermediate(
+        result,
+        result.append,
+        result.end,
+        result.strategy,
+      )
+
+      if (!currentIdentity && !renderableZoomIntermediate) {
+        result.release?.()
+        this._invalidateAggregationResult()
+
+        continue
+      }
+
+      this._aggTailStart = Math.max(this._aggTailStart, result.end)
+      this._aggregationNeedsResubmit =
+        this._aggTailStart < this._aggregationDesiredEnd
+      if (renderableZoomIntermediate) {
+        // The same-source full result is useful during a continuous zoom.
+        // The pending zoom state remains the synchronization owner and
+        // submits a result carrying the current configuration identity.
+        this._aggregationNeedsResubmit = true
+      }
+
       if (result.append) {
         // Incremental: splat additively onto the current field in _render
         // (which owns the renderer), then release the buffer there. The
@@ -1291,8 +1539,12 @@ export class HeatmapLayer extends Container {
         0,
         Math.max(0, result.count - 1),
       )
+      this._masterSplatBuffersStale = false
+      this._resplatAggregationMasterWhilePending = false
       this._appendsSinceSync = false
-      this._fullAggregationPending = false
+      if (result.end >= this._aggregationDesiredEnd) {
+        this._aggregationRebaseDueAt = 0
+      }
       this._preserveAutoMaxOnNextFullAggregation = false
       // Normalize against what is actually splatted: aggregation
       // concentrates cell weights at centroids, so the aggregated peak sits
@@ -1433,6 +1685,9 @@ export class HeatmapLayer extends Container {
     }
     if (this._fullAggregationPending) return
 
+    this._resplatAggregationMasterWhilePending =
+      this._resplatAggregationMasterWhilePending ||
+      (this._aggTailStart >= this._store.count && !this._appendsSinceSync)
     this._aggregationZoomPending = false
     this._aggregationZoomDueAt = 0
     this._lastZoomAggregationAt = performance.now()
@@ -1519,7 +1774,7 @@ export class HeatmapLayer extends Container {
   }
 
   private _updateAutoMaxBounds(data: Float32Array, count: number): number {
-    let floor = 1
+    let floor = 0
     let ceiling = 0
 
     for (let offset = 2; offset < count * 3; offset += 3) {
@@ -1778,6 +2033,7 @@ export class HeatmapLayer extends Container {
   private _initTargets(renderer: Renderer): void {
     this._format = detectAccumulationFormat(renderer)
     this._rt = this._createTarget()
+    this._targetResizePending = false
     this._rtDirty = true
     this._colorize.setIntensity(this._rt)
     this._colorize.resize(this._options.width, this._options.height)
@@ -1804,6 +2060,7 @@ export class HeatmapLayer extends Container {
     this._decayPass?.destroy()
     this._decayPass = null
     this._rt = this._createTarget()
+    this._targetResizePending = false
     this._rtBack = null
     this._rtDirty = true
     this._colorize.setIntensity(this._rt)

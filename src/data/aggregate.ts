@@ -8,7 +8,6 @@ export interface AggregationScratch {
   cellX: Int32Array
   cellY: Int32Array
   slot: Int32Array
-  sum: Float32Array
   stamp: Int32Array
   denseSlot: Int32Array
   denseSum: Float32Array
@@ -58,7 +57,6 @@ export function createAggregationScratch(tableSize = 4096): AggregationScratch {
     cellX: new Int32Array(size),
     cellY: new Int32Array(size),
     slot: new Int32Array(size),
-    sum: new Float32Array(size),
     stamp: new Int32Array(size),
     denseSlot: new Int32Array(denseBuffer),
     denseSum: new Float32Array(denseBuffer),
@@ -175,7 +173,6 @@ function ensureScratchCapacity(
   scratch.cellX = new Int32Array(size)
   scratch.cellY = new Int32Array(size)
   scratch.slot = new Int32Array(size)
-  scratch.sum = new Float32Array(size)
   scratch.stamp = new Int32Array(size)
   scratch.generation = 0
 }
@@ -205,7 +202,8 @@ function nextScratchGeneration(scratch: AggregationScratch): number {
  *
  * @param data interleaved (x, y, weight) triples
  * @param count number of input points
- * @param out interleaved output triples, capacity >= count
+ * @param out interleaved output triples, capacity >= count; may start at the
+ * same backing-buffer offset as `data`
  * @returns number of output points
  */
 export function aggregatePoints(
@@ -218,7 +216,11 @@ export function aggregatePoints(
 ): number {
   const layout = getDenseLayout(bounds, cellSize, count)
 
-  if (layout) {
+  if (
+    layout &&
+    (!sharesBackingStart(data, out) ||
+      pointsFitDenseLayout(data, count, cellSize, layout))
+  ) {
     const denseCount = aggregatePointsDense(
       data,
       count,
@@ -239,7 +241,8 @@ export function aggregatePoints(
  * weights. Node weights and positions evolve continuously as cell size
  * changes, while total input weight is conserved. As compression approaches
  * 1:1, the same accumulation field eases from grid nodes to raw points.
- * Capacity for up to twice the input count preserves that transition.
+ * Capacity for up to twice the input count preserves that transition. Input
+ * and output may share the same backing-buffer start.
  */
 export function aggregatePointsContinuous(
   data: Float32Array,
@@ -301,8 +304,7 @@ export function aggregatePointsContinuous(
   for (let index = 0; index < layout.cells; index++) {
     if (weights[index] !== 0) gridNodeCount++
   }
-  const compressionRatio =
-    ((bounds.width / cellSize + 2) * (bounds.height / cellSize + 2)) / count
+  const compressionRatio = gridNodeCount / count
   const blendProgress = Math.min(
     1,
     Math.max(
@@ -325,6 +327,21 @@ export function aggregatePointsContinuous(
 
   let outputIndex = 0
   const gridMix = 1 - rawMix
+  const inPlace = sharesBackingStart(data, out)
+
+  if (includeRaw && inPlace) {
+    for (let index = count - 1; index >= 0; index--) {
+      const inputOffset = index * 3
+      const outputOffset = (gridNodeCount + index) * 3
+      const x = data[inputOffset]!
+      const y = data[inputOffset + 1]!
+      const weight = data[inputOffset + 2]!
+
+      out[outputOffset] = x
+      out[outputOffset + 1] = y
+      out[outputOffset + 2] = weight * rawMix
+    }
+  }
 
   for (let index = 0; index < layout.cells; index++) {
     const weight = weights[index]!
@@ -341,7 +358,7 @@ export function aggregatePointsContinuous(
     outputIndex++
   }
 
-  if (includeRaw) {
+  if (includeRaw && !inPlace) {
     for (let index = 0; index < count; index++) {
       const inputOffset = index * 3
       const outputOffset = outputIndex * 3
@@ -354,6 +371,36 @@ export function aggregatePointsContinuous(
   }
 
   return outCount
+}
+
+function sharesBackingStart(data: Float32Array, out: Float32Array): boolean {
+  return data.buffer === out.buffer && data.byteOffset === out.byteOffset
+}
+
+function pointsFitDenseLayout(
+  data: Float32Array,
+  count: number,
+  cellSize: number,
+  layout: DenseLayout,
+): boolean {
+  const invCell = 1 / cellSize
+
+  for (let index = 0; index < count; index++) {
+    const offset = index * 3
+    const gridX = Math.floor(data[offset]! * invCell) - layout.minCellX
+    const gridY = Math.floor(data[offset + 1]! * invCell) - layout.minCellY
+
+    if (
+      gridX < 0 ||
+      gridX >= layout.columns ||
+      gridY < 0 ||
+      gridY >= layout.rows
+    ) {
+      return false
+    }
+  }
+
+  return true
 }
 
 function copyRawPoints(
@@ -612,8 +659,8 @@ function estimateCentroidPeak(
   candidateValue.fill(Number.NEGATIVE_INFINITY)
 
   let candidateCount = 0
-  let max = 1
-  let float16Max = 1
+  let max = 0
+  let float16Max = 0
 
   for (let pointIndex = 0; pointIndex < count; pointIndex++) {
     const offset = pointIndex * 3
