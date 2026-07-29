@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-07-30
+
 ### Added
 
 - Opt-in `optimization: "auto"` coordinates precision, normalization, tone mapping, aggregation, Worker use, and resolution while explicit option values remain authoritative.
@@ -11,6 +13,8 @@ All notable changes to this project are documented here.
 - Bulk `addPoints()` accepts object arrays and interleaved typed batches.
 - `setRawTrusted()` borrows caller-validated positive-weight snapshots with precomputed statistics for O(1) streaming ingestion.
 - `pointStorage: "aggregate"` folds append batches into a fixed Cloud-in-Cell field with bounded retained memory, plus public point, weight, render-node, and storage metrics.
+- `webgpuDensity` selects automatic, instanced-raster, or tiled-compute density generation for direct WebGPU fields.
+- `densityEngine` and `webgpuGatherStats` expose the completed field engine plus WebGPU compute dispatch, fallback, grid, and capability diagnostics.
 
 ### Changed
 
@@ -42,6 +46,8 @@ All notable changes to this project are documented here.
 - Typed replacement uses a native bulk copy for all-positive Float32 batches and skips unit-weight logarithms. The corrected 8 px reference probe reaches 300k dynamic points at native 120 Hz on WebGL and WebGPU.
 - WebGPU dirty ranges now upload through a four-slot mapped staging ring directly from the retained point source. The one-million-point replacement update moves from about 4.8 ms to 0.6 ms median; repeated 180-frame probes keep 179–180 uploads on the ring with zero or one queue fallback.
 - The one-million-point WebGPU trusted replacement probe measures 0.00 ms median / 0.10 ms p95 ingestion and 0.60 ms median / 1.00 ms p95 for ingestion plus layer update.
+- High-cardinality direct WebGPU fields now use a tiled Cloud-in-Cell compute path with workgroup-local hotspot reduction and shared-memory convolution. The one-million-point mixed interaction trace measures about 9.2 ms p95 on an Apple M1 Pro.
+- Single-channel `r16float` and `r32float` accumulation targets reduce density-target memory and bandwidth while preserving the colorization contract.
 
 ### Documentation
 

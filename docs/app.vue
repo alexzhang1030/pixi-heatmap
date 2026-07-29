@@ -180,7 +180,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
         <img src="/icon.png" alt="pixi-heatmap logo" class="size-6 rounded-md">
         <span class="whitespace-nowrap font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">pixi-heatmap</span>
         <span class="rounded-full border border-neutral-200 px-2 py-0.5 font-mono text-[11px] text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
-          v0.3.0
+          v0.4.0
         </span>
         <nav class="ml-auto flex items-center gap-1 text-sm text-neutral-500 dark:text-neutral-400">
           <a href="#usage" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Usage</a>
