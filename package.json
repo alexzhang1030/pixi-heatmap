@@ -52,7 +52,8 @@
     "docs:check-cursor": "node scripts/check-hero-cursor.mjs",
     "docs:check-zoom-flicker": "node scripts/check-playground-zoom-flicker.mjs",
     "docs:check-viewport-zoom-flicker": "node scripts/check-viewport-zoom-flicker.mjs auto compact",
-    "docs:check-zoom-bounds": "node scripts/check-zoom-bounds.mjs"
+    "docs:check-zoom-bounds": "node scripts/check-zoom-bounds.mjs",
+    "docs:check-realworld": "node scripts/check-realworld-example.mjs"
   },
   "peerDependencies": {
     "pixi.js": "^8.0.0"

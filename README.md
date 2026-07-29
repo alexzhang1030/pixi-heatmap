@@ -148,6 +148,7 @@ pnpm docs:check-cursor             # homepage cursor alignment at DPR 2
 pnpm docs:check-zoom-flicker       # adjacent-frame luminance continuity during wheel zoom
 pnpm docs:check-viewport-zoom-flicker # 150k pixi-viewport fast round-trip continuity
 pnpm docs:check-zoom-bounds        # viewport scale stays independent from effective zoom bounds
+pnpm docs:check-realworld          # real-world stacking, shared zoom transform, clamp bounds, pixels
 ```
 
 ## Credits

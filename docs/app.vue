@@ -146,9 +146,17 @@ viewport.addChild(heatmap)
 // The layer follows pan, zoom and rotation through its worldTransform.
 app.ticker.add(() => heatmap.update(app.renderer))`
 
-const realworldCode = `import { HeatmapLayer } from 'pixi-heatmap'
+const realworldCode = `import { Application, Container } from 'pixi.js'
+import { HeatmapLayer } from 'pixi-heatmap'
 
-declare const heatmap: HeatmapLayer
+const host = document.querySelector<HTMLElement>('#heatmap')!
+const app = new Application()
+await app.init({ resizeTo: host, backgroundAlpha: 0 })
+host.appendChild(app.canvas)
+
+const scene = new Container()
+app.stage.addChild(scene)
+
 // NYC taxi pickups: 150k little-endian f32 triples (nx, ny, value) in [0, 1],
 // pre-projected with a cos(latitude) aspect fix — see scripts/build-datasets.py
 // ---cut---
@@ -158,7 +166,7 @@ const [buf, meta] = await Promise.all([
 ])
 const raw = new Float32Array(buf)
 const points = new Float32Array(raw.length)
-const world = { width: 1600, height: 1000 }
+const world = { width: host.clientWidth, height: host.clientHeight }
 const [aspectWidth, aspectHeight] = meta.aspect
 const scale = Math.min(world.width / aspectWidth, world.height / aspectHeight)
 const offsetX = (world.width - aspectWidth * scale) / 2
@@ -169,7 +177,29 @@ for (let i = 0; i < raw.length; i += 3) {
   points[i + 1] = offsetY + raw[i + 1]! * aspectHeight * scale
   points[i + 2] = raw[i + 2]!
 }
-heatmap.setRaw(points) // 150k points, one typed-array upload`
+
+const heatmap = new HeatmapLayer({
+  width: world.width,
+  height: world.height,
+  radius: 13,
+  minZoom: 0.5,
+  maxZoom: 2,
+  minOpacity: 0.08,
+  maxIntensity: 'auto',
+  resolution: 'adaptive',
+  worker: true,
+})
+heatmap.setRaw(points) // 150k points, one typed-array upload
+scene.addChild(heatmap)
+
+function setDisplayZoom(zoom: 0.35 | 1 | 3) {
+  scene.pivot.set(world.width / 2, world.height / 2)
+  scene.position.set(world.width / 2, world.height / 2)
+  scene.scale.set(zoom)
+}
+
+setDisplayZoom(1)
+app.ticker.add(() => heatmap.update(app.renderer))`
 </script>
 
 <template>
@@ -302,9 +332,10 @@ heatmap.setRaw(points) // 150k points, one typed-array upload`
       <section id="examples" class="scroll-mt-20 py-8">
         <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Real-world data</h2>
         <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          The layer doesn't care where points come from — trip records, check-in logs, or POI extracts
-          all reduce to <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">{ x, y, value }</code>.
-          Three real datasets below, served as compact binary point clouds:
+          Trip records, check-in logs, and POI extracts all reduce to
+          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">{ x, y, value }</code>.
+          The three zoom presets cross the configured 0.5×–2× kernel-compensation range, and the stats
+          row reports both the view scale and effective kernel zoom:
         </p>
         <div class="mt-4">
           <ClientOnly>

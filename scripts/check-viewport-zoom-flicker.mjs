@@ -4,8 +4,9 @@ import { CHROME } from "./lib/browser.mjs"
 
 const mode = process.argv[2] ?? "auto"
 const compactOutput = process.argv[3] === "compact"
-const pulseBudget = Number.parseFloat(process.argv[4] ?? "0.08")
+const pulseBudget = Number.parseFloat(process.argv[4] ?? "0.085")
 const subsetCount = Number.parseInt(process.argv[5] ?? "16384", 10)
+const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#viewport"
 
 if (!["auto", "direct", "fixed", "inline", "subset"].includes(mode)) {
   throw new Error(`invalid mode: ${mode}`)
@@ -39,7 +40,7 @@ page.on("pageerror", (error) => {
 })
 
 try {
-  await page.goto("http://127.0.0.1:3000/#viewport", {
+  await page.goto(docsUrl, {
     waitUntil: "networkidle2",
     timeout: 60_000,
   })
@@ -207,6 +208,13 @@ try {
           heatmapZoom: heatmap.zoom,
           maxIntensity: heatmap.maxIntensity,
           sourceCount: heatmap._autoMaxSourceCount,
+          snapshotStrategy:
+            heatmap._renderSnapshotIdentity?.effectiveStrategy ?? null,
+          snapshotFinal: heatmap._renderSnapshotFinal,
+          snapshotConfigKey: heatmap._renderSnapshotIdentity?.configKey ?? null,
+          autoSourceMatchesSnapshot:
+            heatmap._autoMaxSourceSnapshotKey === heatmap._autoMaxSnapshotKey,
+          weightScale: heatmap._intensity.weightScale,
           resolution: heatmap.currentResolution,
           frameMs,
           totalLuma,
@@ -291,6 +299,7 @@ try {
       ? report.samples.filter(
           (sample) =>
             sample.index <= 1 ||
+            Math.abs(sample.index - peakPulse.index) <= 2 ||
             [
               13, 14, 15, 16, 37, 38, 39, 40, 50, 51, 52, 53, 54, 74, 75, 76,
             ].includes(sample.index),

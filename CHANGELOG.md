@@ -17,15 +17,22 @@ All notable changes to this project are documented here.
 - Continuous aggregation now uses a sparse node path for outliers and wide coordinate domains, reports its effective strategy, and reuses effective raw snapshots across zoom changes.
 - Continuous raw/grid transition components below 1% are omitted, removing the full-source instance jump at the edge of the blend.
 - Auto-intensity samples now carry full render-snapshot identity, keeping zoom intermediates transient and recalibrating after adaptive-resolution or accumulation-format changes.
+- Confirmed final auto-intensity samples now seed a source-scoped zoom trajectory, preserving normalization continuity across same-source aggregation LOD keys.
 - Float16 accumulation now applies a power-of-two safety scale, keeping legal high-weight inputs finite.
 - The rgba8 fallback now models per-add quantization and scales the smallest positive snapshot contribution above one 8-bit step.
 - Continuous aggregation now rejects non-finite Float32 output coordinates and weights.
+- The real-world docs example now keeps its map backdrop and Pixi scene on one centered zoom transform with explicit canvas stacking.
 
 ### Performance
 
 - Radius-following raw snapshots bypass worker transfer and aggregation copies.
 - Generation-stamped dense grids and occupied-index scans keep continuous work proportional to source points plus occupied nodes.
 - Full aggregation workers now return five radius calibration samples, removing the corresponding estimator scans from frame-boundary result application.
+- Zoom replacement workers now calibrate only the current radius, reducing intermediate LOD latency during rapid viewport gestures.
+
+### Documentation
+
+- The real-world data demo now includes `0.35×`, `1×`, and `3×` view presets that exercise configured `minZoom: 0.5` and `maxZoom: 2` bounds.
 
 ## [0.3.0] - 2026-07-28
 

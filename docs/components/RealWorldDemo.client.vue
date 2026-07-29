@@ -18,6 +18,14 @@ const DATASETS: { id: DatasetId; blurb: string; radius: number }[] = [
   { id: 'nyc-poi', blurb: 'Manhattan restaurants & cafes — OpenStreetMap', radius: 14 },
 ]
 
+const HEATMAP_MIN_ZOOM = 0.5
+const HEATMAP_MAX_ZOOM = 2
+const ZOOM_PRESETS = [
+  { label: '0.35×', value: 0.35 },
+  { label: '1×', value: 1 },
+  { label: '3×', value: 3 },
+] as const
+
 const GRADIENTS: Record<string, Record<number, string>> = {
   Thermal: { 0: '#2b83ba', 0.4: '#abdda4', 0.7: '#fdae61', 1: '#d7191c' },
   Inferno: { 0: '#000004', 0.35: '#57106e', 0.65: '#f98e09', 1: '#fcffa4' },
@@ -32,9 +40,12 @@ const dataset = ref<DatasetId>('nyc-taxi')
 const gradientName = ref<keyof typeof GRADIENTS>('Thermal')
 const pointCount = ref(50_000)
 const worker = ref(true)
+const displayZoom = ref(1)
+const effectiveZoom = ref(1)
 const stats = reactive({ points: 0, ms: 0, source: '' })
 
 let heatmap: HeatmapLayerLike | undefined
+let scene: any
 let el: HTMLElement | null = null
 let cleanup: (() => void) | undefined
 let replaceHeatmap: (() => void) | undefined
@@ -103,6 +114,26 @@ const countOptions = computed(() => {
 })
 
 let datasetRequest = 0
+
+function syncViewTransform() {
+  if (!scene || !el) return
+
+  const centerX = el.clientWidth / 2
+  const centerY = el.clientHeight / 2
+
+  scene.pivot.set(centerX, centerY)
+  scene.position.set(centerX, centerY)
+  scene.scale.set(displayZoom.value)
+  effectiveZoom.value = Math.min(
+    HEATMAP_MAX_ZOOM,
+    Math.max(HEATMAP_MIN_ZOOM, displayZoom.value),
+  )
+}
+
+function setDisplayZoom(value: number) {
+  displayZoom.value = value
+  syncViewTransform()
+}
 
 async function applyDataset() {
   if (!heatmap || !el) return
@@ -197,9 +228,26 @@ onMounted(async () => {
       resolution: Math.min(window.devicePixelRatio || 1, 2),
     })
     el.appendChild(app.canvas)
-    // the map backdrop <img> is absolutely positioned and would paint over a
-    // static canvas regardless of DOM order — position the canvas explicitly
-    app.canvas.style.position = 'relative'
+    app.canvas.style.position = 'absolute'
+    app.canvas.style.inset = '0'
+    app.canvas.style.zIndex = '10'
+
+    scene = new pixi.Container()
+    app.stage.addChild(scene)
+    syncViewTransform()
+
+    function publishDebugHandle() {
+      ;(window as unknown as { __rw?: unknown }).__rw = {
+        app,
+        heatmap,
+        scene,
+        setDisplayZoom,
+        zoomBounds: {
+          min: HEATMAP_MIN_ZOOM,
+          max: HEATMAP_MAX_ZOOM,
+        },
+      }
+    }
 
     function mountHeatmap() {
       const previous = heatmap
@@ -209,15 +257,18 @@ onMounted(async () => {
         radius: DATASETS.find((entry) => entry.id === dataset.value)?.radius ?? DATASETS[0]!.radius,
         gradient: GRADIENTS[gradientName.value],
         maxIntensity: 'auto',
+        minOpacity: 0.08,
+        minZoom: HEATMAP_MIN_ZOOM,
+        maxZoom: HEATMAP_MAX_ZOOM,
         resolution: 'adaptive',
         worker: worker.value,
       })
-      app.stage.addChild(heatmap as never)
+      scene.addChild(heatmap as never)
       if (previous) {
-        app.stage.removeChild(previous as never)
+        scene.removeChild(previous as never)
         previous.destroy()
       }
-      ;(window as unknown as { __rw?: unknown }).__rw = { app, heatmap }
+      publishDebugHandle()
     }
 
     mountHeatmap()
@@ -232,6 +283,7 @@ onMounted(async () => {
       cancelAnimationFrame(resizeFrame)
       resizeFrame = requestAnimationFrame(() => {
         heatmap?.resize(el!.clientWidth, el!.clientHeight)
+        syncViewTransform()
         void applyDataset()
       })
     })
@@ -239,6 +291,7 @@ onMounted(async () => {
 
     app.ticker.add(() => {
       heatmap?.update(app.renderer)
+      if (heatmap) effectiveZoom.value = heatmap.zoom
     })
     const unbindTickerVisibility = bindTickerVisibility(el, app.ticker)
 
@@ -250,6 +303,7 @@ onMounted(async () => {
       observer.disconnect()
       replaceHeatmap = undefined
       heatmap = undefined
+      scene = undefined
       delete (window as unknown as { __rw?: unknown }).__rw
       // NOTE: do not pass `true` here — that releases pixi's global resource
       // pools and crashes the other live pixi apps on the page.
@@ -269,27 +323,33 @@ onBeforeUnmount(() => {
 <template>
   <div class="overflow-hidden rounded-xl border border-neutral-200 dark:border-neutral-800">
     <!-- canvas -->
-    <div ref="host" class="relative h-72 touch-none bg-neutral-50 dark:bg-neutral-900 sm:h-96">
-      <img
-        v-if="currentMeta && !error"
-        :src="`/data/${dataset}-bg-${colorMode.value === 'dark' ? 'dark' : 'light'}.webp`"
-        alt=""
-        class="pointer-events-none absolute select-none"
-        :style="{ left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` }"
+    <div ref="host" class="relative h-72 touch-none overflow-hidden bg-neutral-50 dark:bg-neutral-900 sm:h-96">
+      <div
+        data-realworld-backdrop
+        class="pointer-events-none absolute inset-0 z-0"
+        :style="{ transform: `scale(${displayZoom})`, transformOrigin: '50% 50%' }"
       >
+        <img
+          v-if="currentMeta && !error"
+          :src="`/data/${dataset}-bg-${colorMode.value === 'dark' ? 'dark' : 'light'}.webp`"
+          alt=""
+          class="absolute select-none"
+          :style="{ left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` }"
+        >
+      </div>
       <span
         v-if="currentMeta && !error"
-        class="pointer-events-none absolute bottom-1 right-2 text-[10px] text-neutral-400 dark:text-neutral-500"
+        class="pointer-events-none absolute bottom-1 right-2 z-20 text-[10px] text-neutral-400 dark:text-neutral-500"
       >© OpenStreetMap contributors © CARTO</span>
       <div
         v-if="loading && !error"
-        class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500"
       >
         loading dataset…
       </div>
       <div
         v-if="error"
-        class="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-neutral-500 dark:text-neutral-400"
+        class="absolute inset-0 z-20 flex items-center justify-center p-6 text-center text-sm text-neutral-500 dark:text-neutral-400"
       >
         {{ error }}
       </div>
@@ -301,6 +361,10 @@ onBeforeUnmount(() => {
     >
       <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ (stats.points / 1000).toFixed(1) }}k</strong> points</span>
       <span><strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ stats.ms }}</strong> ms load</span>
+      <span data-realworld-zoom-readout>
+        <strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ displayZoom.toFixed(2) }}×</strong> view ·
+        <strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ effectiveZoom.toFixed(2) }}×</strong> kernel
+      </span>
       <span class="ml-auto hidden font-sans sm:inline">{{ stats.source }}</span>
     </div>
 
@@ -340,6 +404,26 @@ onBeforeUnmount(() => {
             @click="pointCount = c"
           >
             {{ (c / 1000).toFixed(0) }}k
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <span class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Zoom</span>
+        <div class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+          <button
+            v-for="preset in ZOOM_PRESETS"
+            :key="preset.value"
+            type="button"
+            data-realworld-zoom
+            :data-value="preset.value"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="displayZoom === preset.value
+              ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+              : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'"
+            @click="setDisplayZoom(preset.value)"
+          >
+            {{ preset.label }}
           </button>
         </div>
       </div>

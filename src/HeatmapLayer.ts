@@ -178,6 +178,12 @@ export class HeatmapLayer extends Container {
   private _renderSnapshotMinWeight = 0
   private _autoMaxSnapshotKey = ""
   private _autoMaxAnchorSnapshotKey = ""
+  /**
+   * Final snapshots contribute to one source-scoped zoom trajectory. It
+   * spans aggregation LOD keys for the same source while snapshot-keyed
+   * calibration remains isolated in `_autoMaxSamples`.
+   */
+  private _autoMaxTrajectoryKey = ""
   private _autoMaxZoomPending = false
   private _autoMaxZoomDueAt = 0
   private _autoMaxTransitionStartValue = 0
@@ -664,12 +670,38 @@ export class HeatmapLayer extends Container {
 
     const radius = this._intensity.radius
     const snapshotKey = this._autoMaxSnapshotKey
-    const sample = this._findAutoMaxSample(radius, snapshotKey)
+    const sample = this._renderSnapshotFinal
+      ? this._findAutoMaxSample(radius, snapshotKey)
+      : null
 
     if (sample) {
       this._applyMaxIntensity(sample.value)
 
       return true
+    }
+
+    const trajectorySample = this._findAutoMaxSample(
+      radius,
+      this._autoMaxTrajectoryKey,
+    )
+
+    if (trajectorySample) {
+      this._applyMaxIntensity(trajectorySample.value)
+
+      return true
+    }
+
+    if (
+      this._autoMaxTrajectoryKey &&
+      this._autoMaxSamples.some(
+        (entry) => entry.snapshotKey === this._autoMaxTrajectoryKey,
+      )
+    ) {
+      this._applyMaxIntensity(
+        this._predictAutoMax(radius, this._autoMaxTrajectoryKey),
+      )
+
+      return false
     }
 
     if (
@@ -1284,7 +1316,7 @@ export class HeatmapLayer extends Container {
     const configKey = this._aggregationConfigKey()
     const calibration =
       !append && this._options.maxIntensity === "auto"
-        ? this._createAutoMaxCalibrationRequest()
+        ? this._createAutoMaxCalibrationRequest(!preserveAutoMaxSamples)
         : null
     const jobStart = append ? start : 0
     const end = this._store.count
@@ -1778,12 +1810,25 @@ export class HeatmapLayer extends Container {
           !renderableZoomIntermediate,
         )
         if (renderableZoomIntermediate) {
-          if (!this._applyTransientAutoMaxCalibration(result.calibration)) {
+          if (this._autoMaxAnchorSnapshotKey) {
+            this._rescaleAutoMaxForRadius()
+          } else if (
+            !this._applyTransientAutoMaxCalibration(result.calibration)
+          ) {
             this._updateTransientAutoMax(result.data, result.count)
           }
         } else {
-          if (!this._applyAutoMaxCalibration(result.calibration)) {
-            this._updateAutoMax(result.data, result.count)
+          if (
+            !this._applyAutoMaxCalibration(
+              result.calibration,
+              result.preserveAutoMaxSamples,
+            )
+          ) {
+            if (result.preserveAutoMaxSamples) {
+              this._updateZoomAutoMax()
+            } else {
+              this._updateAutoMax(result.data, result.count)
+            }
           }
         }
       } else {
@@ -1866,6 +1911,7 @@ export class HeatmapLayer extends Container {
 
   private _refreshAutoMaxSnapshotKey(): boolean {
     const previousKey = this._autoMaxSnapshotKey
+    const previousTrajectoryKey = this._autoMaxTrajectoryKey
     const identity = this._renderSnapshotIdentity
 
     this._autoMaxSnapshotKey = identity
@@ -1881,6 +1927,25 @@ export class HeatmapLayer extends Container {
           this._format,
         ].join(":")
       : ""
+    this._autoMaxTrajectoryKey = identity
+      ? [
+          "trajectory",
+          identity.sourceVersion,
+          identity.generation,
+          identity.coveredEnd,
+          this._options.width,
+          this._options.height,
+          this._resolutionScale,
+          this._format,
+        ].join(":")
+      : ""
+
+    if (
+      previousTrajectoryKey &&
+      previousTrajectoryKey !== this._autoMaxTrajectoryKey
+    ) {
+      this._removeAutoMaxSamples(previousTrajectoryKey)
+    }
 
     if (previousKey && this._autoMaxSourceSnapshotKey === previousKey) {
       this._autoMaxSourceSnapshotKey = this._autoMaxSnapshotKey
@@ -1896,6 +1961,8 @@ export class HeatmapLayer extends Container {
     this._renderSnapshotMinWeight = 0
     this._autoMaxSnapshotKey = ""
     this._autoMaxAnchorSnapshotKey = ""
+    this._removeAutoMaxSamples(this._autoMaxTrajectoryKey)
+    this._autoMaxTrajectoryKey = ""
   }
 
   private _replaceRenderSnapshotWeightRange(
@@ -2109,14 +2176,20 @@ export class HeatmapLayer extends Container {
     }
   }
 
-  private _createAutoMaxCalibrationRequest(): AutoMaxCalibrationRequest {
+  private _createAutoMaxCalibrationRequest(
+    includeRadiusPredictions = true,
+  ): AutoMaxCalibrationRequest {
     const radius = this._intensity.radius
 
     return {
-      radii: [
-        radius,
-        ...AUTO_MAX_CALIBRATION_RADIUS_RATIOS.map((ratio) => radius * ratio),
-      ],
+      radii: includeRadiusPredictions
+        ? [
+            radius,
+            ...AUTO_MAX_CALIBRATION_RADIUS_RATIOS.map(
+              (ratio) => radius * ratio,
+            ),
+          ]
+        : [radius],
       format: this._format,
       resolutionScale: this._resolutionScale,
       width: this._options.width,
@@ -2126,6 +2199,7 @@ export class HeatmapLayer extends Container {
 
   private _applyAutoMaxCalibration(
     calibration: AutoMaxCalibrationResult | null,
+    transition = false,
   ): boolean {
     if (!calibration || !this._matchesAutoMaxRenderConfiguration(calibration)) {
       return false
@@ -2146,12 +2220,18 @@ export class HeatmapLayer extends Container {
       anchor.value,
       calibration.floor,
       this._autoMaxSnapshotKey,
+      transition,
     )
     for (const sample of calibration.samples) {
       this._cacheAutoMaxSample(
         sample.radius,
         Math.max(calibration.floor, sample.value),
         this._autoMaxSnapshotKey,
+      )
+      this._cacheAutoMaxSample(
+        sample.radius,
+        Math.max(calibration.floor, sample.value),
+        this._autoMaxTrajectoryKey,
       )
     }
 
@@ -2292,6 +2372,11 @@ export class HeatmapLayer extends Container {
 
     this._autoMaxFloor = Math.max(1e-6, floor)
     this._cacheAutoMaxSample(this._intensity.radius, value, source.snapshotKey)
+    this._cacheAutoMaxSample(
+      this._intensity.radius,
+      value,
+      this._autoMaxTrajectoryKey,
+    )
     this._transitionMaxIntensity(value)
   }
 
@@ -2315,6 +2400,7 @@ export class HeatmapLayer extends Container {
     value: number,
     floor: number = 1,
     snapshotKey = this._autoMaxSnapshotKey,
+    transition = false,
   ): void {
     this._removeAutoMaxSamples(snapshotKey)
     this._autoMaxZoomPending = false
@@ -2329,7 +2415,16 @@ export class HeatmapLayer extends Container {
       this._autoMaxAnchorValue,
       snapshotKey,
     )
-    this._applyMaxIntensity(this._autoMaxAnchorValue)
+    this._cacheAutoMaxSample(
+      this._autoMaxAnchorRadius,
+      this._autoMaxAnchorValue,
+      this._autoMaxTrajectoryKey,
+    )
+    if (transition) {
+      this._transitionMaxIntensity(this._autoMaxAnchorValue)
+    } else {
+      this._applyMaxIntensity(this._autoMaxAnchorValue)
+    }
   }
 
   private _findAutoMaxSample(
@@ -2457,6 +2552,7 @@ export class HeatmapLayer extends Container {
       )
 
       this._cacheAutoMaxSample(radius, value, snapshotKey)
+      this._cacheAutoMaxSample(radius, value, this._autoMaxTrajectoryKey)
     }
   }
 

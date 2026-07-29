@@ -542,15 +542,20 @@ describe("HeatmapLayer worker aggregation coverage", () => {
 
     const worker = FakeWorker.instances[0]!
 
+    expect(worker.jobs[0]?.calibration?.radii).toHaveLength(5)
+
     layer.setZoom(2)
     layer.update(renderer)
     worker.answerNext()
     layer.update(renderer)
 
+    expect(worker.jobs[0]?.calibration?.radii).toHaveLength(1)
+
     const state = layer as unknown as {
       _autoMaxSnapshotKey: string
       _renderSnapshotFinal: boolean
       _autoMaxSamples: Array<{ snapshotKey: string }>
+      _autoMaxTransitionEndAt: number
     }
     const intermediateKey = state._autoMaxSnapshotKey
 
@@ -571,6 +576,7 @@ describe("HeatmapLayer worker aggregation coverage", () => {
         (sample) => sample.snapshotKey === state._autoMaxSnapshotKey,
       ),
     ).toBe(true)
+    expect(state._autoMaxTransitionEndAt).toBeGreaterThan(0)
 
     layer.destroy()
   })
@@ -608,7 +614,9 @@ describe("HeatmapLayer worker aggregation coverage", () => {
 
     const state = layer as unknown as {
       _autoMaxSnapshotKey: string
+      _autoMaxTrajectoryKey: string
       _autoMaxSamples: Array<{ snapshotKey: string }>
+      _clearAutoMaxSamples(): void
     }
 
     expect(estimator).not.toHaveBeenCalled()
@@ -617,6 +625,16 @@ describe("HeatmapLayer worker aggregation coverage", () => {
         (sample) => sample.snapshotKey === state._autoMaxSnapshotKey,
       ),
     ).toHaveLength(5)
+    expect(
+      state._autoMaxSamples.filter(
+        (sample) => sample.snapshotKey === state._autoMaxTrajectoryKey,
+      ),
+    ).toHaveLength(5)
+
+    const trajectoryKey = state._autoMaxTrajectoryKey
+
+    state._clearAutoMaxSamples()
+    expect(state._autoMaxTrajectoryKey).toBe(trajectoryKey)
 
     layer.destroy()
   })
