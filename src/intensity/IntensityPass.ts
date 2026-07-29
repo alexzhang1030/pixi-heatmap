@@ -9,6 +9,12 @@ import {
 } from "pixi.js"
 
 import { SPLAT_GL_FRAGMENT, SPLAT_GL_VERTEX, SPLAT_WGSL } from "./shaders"
+import {
+  WebgpuStagingUploader,
+  type WebgpuUploadStats,
+} from "./WebgpuStagingUploader"
+
+import type { Renderer } from "pixi.js"
 
 /** Desktop/WebGPU draw ceiling: one million direct splats fit in one draw. */
 export const INSTANCE_CHUNK_SIZE = 1_048_576
@@ -61,6 +67,14 @@ interface InstanceChunk {
   data: Float32Array
 }
 
+interface PendingInstanceUpload {
+  chunk: InstanceChunk
+  source: Float32Array
+  sourceFloatOffset: number
+  destinationFloatOffset: number
+  floatCount: number
+}
+
 /**
  * Instanced splat pass: one unit quad per point, additive-blended into the
  * accumulation target. Desktop chunks grow geometrically up to 1,048,576
@@ -86,6 +100,8 @@ export class IntensityPass {
   private readonly _chunkSize: number
   private readonly _chunks: InstanceChunk[] = []
   private readonly _stagingSlots: InstanceChunk[] = []
+  private readonly _pendingUploads: PendingInstanceUpload[] = []
+  private readonly _webgpuUploader = new WebgpuStagingUploader()
   private _stagingCursor = 0
 
   constructor(chunkSize: number = preferredInstanceChunkSize()) {
@@ -135,10 +151,14 @@ export class IntensityPass {
     return this._chunkSize
   }
 
+  get webgpuUploadStats(): WebgpuUploadStats {
+    return this._webgpuUploader.stats
+  }
+
   /**
-   * Copies (x, y, weight) triples into the chunk buffers overlapped by the
-   * dirty range and uploads the affected ranges. Chunk visibility follows
-   * `count`.
+   * Queues (x, y, weight) triples for the chunks overlapped by the dirty
+   * range. `upload()` selects the renderer-specific transfer path before the
+   * chunks draw. Chunk visibility follows `count`.
    */
   write(
     source: Float32Array,
@@ -162,29 +182,83 @@ export class IntensityPass {
       const localMin = Math.max(dirtyMin - chunkStart, 0)
       const localMax = Math.min(dirtyMax - chunkStart, this._chunkSize - 1)
 
-      chunk.data.set(
-        source.subarray(
-          (chunkStart + localMin) * FLOATS_PER_INSTANCE,
-          (chunkStart + localMax + 1) * FLOATS_PER_INSTANCE,
-        ),
-        localMin * FLOATS_PER_INSTANCE,
-      )
-      // Ranged uploads always start at byte 0 (Buffer.update has no offset),
-      // so the uploaded size must cover the dirty range end.
-      chunk.buffer.update((localMax + 1) * BYTES_PER_INSTANCE)
+      this._pendingUploads.push({
+        chunk,
+        source,
+        sourceFloatOffset: (chunkStart + localMin) * FLOATS_PER_INSTANCE,
+        destinationFloatOffset: localMin * FLOATS_PER_INSTANCE,
+        floatCount: (localMax - localMin + 1) * FLOATS_PER_INSTANCE,
+      })
     }
+  }
+
+  /**
+   * Uploads every queued master or append range for the renderer that will
+   * consume it. WebGPU copies directly from the source into a mapped staging
+   * ring. WebGL keeps the stable CPU-side Pixi buffers and updates them once
+   * per affected chunk.
+   */
+  upload(renderer: Renderer): void {
+    if (this._pendingUploads.length === 0) return
+
+    const requests = this._pendingUploads.map((upload) => ({
+      destination: upload.chunk.buffer,
+      source: upload.source,
+      sourceFloatOffset: upload.sourceFloatOffset,
+      destinationByteOffset:
+        upload.destinationFloatOffset * Float32Array.BYTES_PER_ELEMENT,
+      floatCount: upload.floatCount,
+      stagingByteCapacity: upload.chunk.data.byteLength,
+    }))
+
+    if (this._webgpuUploader.upload(renderer, requests)) {
+      for (const upload of this._pendingUploads) {
+        // Direct WebGPU uploads leave the stable Pixi CPU array unchanged,
+        // so the final GPU buffer stays authoritative until explicit teardown.
+        upload.chunk.buffer.autoGarbageCollect = false
+      }
+      this._pendingUploads.length = 0
+
+      return
+    }
+
+    const updateEnds = new Map<InstanceChunk, number>()
+
+    for (const upload of this._pendingUploads) {
+      upload.chunk.data.set(
+        upload.source.subarray(
+          upload.sourceFloatOffset,
+          upload.sourceFloatOffset + upload.floatCount,
+        ),
+        upload.destinationFloatOffset,
+      )
+      updateEnds.set(
+        upload.chunk,
+        Math.max(
+          updateEnds.get(upload.chunk) ?? 0,
+          upload.destinationFloatOffset + upload.floatCount,
+        ),
+      )
+    }
+    for (const [chunk, floatEnd] of updateEnds) {
+      // Pixi's WebGL Buffer.update has no destination offset, so the upload
+      // covers the prefix through the final changed float.
+      chunk.buffer.update(floatEnd * Float32Array.BYTES_PER_ELEMENT)
+    }
+    this._pendingUploads.length = 0
   }
 
   /** Hides every master and staging chunk so a clear-only render stays empty. */
   clear(): void {
+    this._pendingUploads.length = 0
     this._syncChunks(0)
     this.commitStaging()
   }
 
   /**
-   * Copies up to `chunkSize` instances from `source` into the next
-   * staging slot and returns the staging root (a container wrapping the
-   * staging meshes, so their "add" blend mode survives the render).
+   * Queues up to `chunkSize` instances from `source` for the next staging
+   * slot and returns the staging root (a container wrapping the staging
+   * meshes, so their "add" blend mode survives the render).
    * Successive calls in one frame fill successive slots, so the caller can
    * render every staged chunk in a single renderer.render() — per-call
    * overhead dominates on WebGPU. Call commitStaging() after that render.
@@ -202,13 +276,13 @@ export class IntensityPass {
     }
     this._stagingCursor++
 
-    slot.data.set(
-      source.subarray(
-        start * FLOATS_PER_INSTANCE,
-        (start + staged) * FLOATS_PER_INSTANCE,
-      ),
-    )
-    slot.buffer.update(staged * BYTES_PER_INSTANCE)
+    this._pendingUploads.push({
+      chunk: slot,
+      source,
+      sourceFloatOffset: start * FLOATS_PER_INSTANCE,
+      destinationFloatOffset: 0,
+      floatCount: staged * FLOATS_PER_INSTANCE,
+    })
     slot.mesh.geometry.instanceCount = staged
     slot.mesh.renderable = true
 
@@ -232,6 +306,8 @@ export class IntensityPass {
   }
 
   destroy(): void {
+    this._pendingUploads.length = 0
+    this._webgpuUploader.destroy()
     // geometries first: Mesh.destroy() nulls its geometry reference
     for (const chunk of this._chunks) {
       chunk.mesh.geometry.destroy(false)
@@ -271,6 +347,7 @@ export class IntensityPass {
       shrinkToFit: true,
       label,
     })
+
     const geometry = new Geometry({
       attributes: {
         aPosition: { buffer: this._cornerBuffer, format: "float32x2" },
@@ -309,6 +386,7 @@ export class IntensityPass {
 
     if (!shouldGrow && !shouldShrink) return
 
+    this._discardPendingUploads(chunk)
     const data = new Float32Array(desired * FLOATS_PER_INSTANCE)
 
     data.set(chunk.data.subarray(0, Math.min(chunk.data.length, data.length)))
@@ -356,6 +434,7 @@ export class IntensityPass {
     const retired = this._chunks.splice(keep)
 
     for (const chunk of retired) {
+      this._discardPendingUploads(chunk)
       this.root.removeChild(chunk.mesh)
       chunk.mesh.geometry.destroy(false)
       chunk.buffer.destroy()
@@ -367,10 +446,19 @@ export class IntensityPass {
     const retired = this._stagingSlots.splice(keep)
 
     for (const slot of retired) {
+      this._discardPendingUploads(slot)
       this.stagingRoot.removeChild(slot.mesh)
       slot.mesh.geometry.destroy(false)
       slot.buffer.destroy()
       slot.mesh.destroy()
+    }
+  }
+
+  private _discardPendingUploads(chunk: InstanceChunk): void {
+    for (let index = this._pendingUploads.length - 1; index >= 0; index--) {
+      if (this._pendingUploads[index]!.chunk === chunk) {
+        this._pendingUploads.splice(index, 1)
+      }
     }
   }
 }

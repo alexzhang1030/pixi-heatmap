@@ -204,6 +204,9 @@ try {
       const workTimes = []
       const generationTimes = []
       const ingestionTimes = []
+      const uploadStatsBefore = {
+        ...heatmap._intensity.webgpuUploadStats,
+      }
 
       previousTimestamp = undefined
       for (let frame = 0; frame < frameCount; frame++) {
@@ -283,6 +286,7 @@ try {
       } else {
         renderer.gl.finish()
       }
+      const uploadStatsAfter = heatmap._intensity.webgpuUploadStats
 
       const result = {
         backend: renderer.type === 2 ? "webgpu" : "webgl",
@@ -299,6 +303,18 @@ try {
         workTimes,
         generationTimes,
         ingestionTimes,
+        webgpuUploadStats: {
+          stagedUploads:
+            uploadStatsAfter.stagedUploads - uploadStatsBefore.stagedUploads,
+          stagedBytes:
+            uploadStatsAfter.stagedBytes - uploadStatsBefore.stagedBytes,
+          fallbackUploads:
+            uploadStatsAfter.fallbackUploads -
+            uploadStatsBefore.fallbackUploads,
+          fallbackBytes:
+            uploadStatsAfter.fallbackBytes - uploadStatsBefore.fallbackBytes,
+          ringSlots: uploadStatsAfter.ringSlots,
+        },
       }
 
       scene.destroy({ children: true })
@@ -349,6 +365,7 @@ try {
     mainThreadWorkMs: work,
     sourceMutationMs: generation,
     ingestionPerFrameMs: ingestion,
+    webgpuUploadStats: report.webgpuUploadStats,
     droppedFrames,
     droppedFrameRatio,
     nativeSmooth:

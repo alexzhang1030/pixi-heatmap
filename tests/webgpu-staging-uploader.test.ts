@@ -110,17 +110,6 @@ function createFakeRenderer() {
       }
     },
   }
-  const encoder = {
-    commandEncoder:
-      null as ReturnType<typeof device.createCommandEncoder> | null,
-    renderStart() {
-      this.commandEncoder = device.createCommandEncoder()
-    },
-    postrender() {
-      queue.submit([this.commandEncoder!.finish()])
-      this.commandEncoder = null
-    },
-  }
   const renderer = {
     type: RendererType.WEBGPU,
     gpu: { device },
@@ -135,11 +124,6 @@ function createFakeRenderer() {
 
         return native
       },
-    },
-    encoder,
-    render() {
-      encoder.renderStart()
-      encoder.postrender()
     },
   }
 
@@ -161,7 +145,7 @@ function createDestination(floatCapacity: number): Buffer {
 }
 
 describe("WebgpuStagingUploader", () => {
-  it("copies a ranged source into the next Pixi render submission", async () => {
+  it("copies a ranged source through a copy-only submission", async () => {
     const fake = createFakeRenderer()
     const uploader = new WebgpuStagingUploader()
     const destination = createDestination(8)
@@ -177,7 +161,6 @@ describe("WebgpuStagingUploader", () => {
         stagingByteCapacity: 16,
       },
     ])
-    fake.renderer.render()
     await Promise.resolve()
     await Promise.resolve()
 
@@ -215,7 +198,6 @@ describe("WebgpuStagingUploader", () => {
           stagingByteCapacity: source.byteLength,
         },
       ])
-      fake.renderer.render()
     }
 
     expect(uploader.stats).toMatchObject({
@@ -224,6 +206,29 @@ describe("WebgpuStagingUploader", () => {
       ringSlots: WEBGPU_STAGING_RING_SIZE,
     })
     expect(fake.fallbackUploads).toBe(1)
+
+    uploader.destroy()
+    destination.destroy()
+  })
+
+  it("rejects an upload outside the destination buffer", () => {
+    const fake = createFakeRenderer()
+    const uploader = new WebgpuStagingUploader()
+    const destination = createDestination(4)
+    const source = new Float32Array([1, 2, 3, 4])
+
+    expect(() =>
+      uploader.upload(fake.renderer as never, [
+        {
+          destination,
+          source,
+          sourceFloatOffset: 0,
+          destinationByteOffset: 8,
+          floatCount: source.length,
+          stagingByteCapacity: source.byteLength,
+        },
+      ]),
+    ).toThrow(/destination range/)
 
     uploader.destroy()
     destination.destroy()

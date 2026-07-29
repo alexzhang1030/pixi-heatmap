@@ -1,4 +1,4 @@
-import { DOMAdapter } from "pixi.js"
+import { DOMAdapter, RendererType } from "pixi.js"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -85,6 +85,31 @@ describe("IntensityPass buffer sizing", () => {
 
     expect(chunks).toHaveLength(1)
     expect(chunks[0]!.data.length / 3).toBe(1_024)
+    pass.destroy()
+  })
+
+  it("flushes queued ranges into stable WebGL buffers", () => {
+    const pass = new IntensityPass(512)
+    const points = new Float32Array([10, 20, 1, 30, 40, 2])
+
+    pass.write(points, 2, 0, 1)
+    pass.upload({ type: RendererType.WEBGL } as never)
+
+    const chunks = Reflect.get(pass, "_chunks") as Array<{
+      data: Float32Array
+    }>
+
+    expect(Array.from(chunks[0]!.data.subarray(0, points.length))).toEqual(
+      Array.from(points),
+    )
+
+    points.set([35, 45, 3], 3)
+    pass.write(points, 2, 1, 1)
+    pass.upload({ type: RendererType.WEBGL } as never)
+
+    expect(Array.from(chunks[0]!.data.subarray(0, points.length))).toEqual(
+      Array.from(points),
+    )
     pass.destroy()
   })
 })

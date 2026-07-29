@@ -1389,6 +1389,7 @@ export class HeatmapLayer extends Container {
           this._setFrameChildren(true, false)
           this._frameRenderOptions.target = this._rt!
           this._frameRenderOptions.clear = true
+          this._intensity.upload(renderer)
           renderer.render(this._frameRenderOptions)
           this._rtDirty = false
         }
@@ -1409,6 +1410,7 @@ export class HeatmapLayer extends Container {
         this._setFrameChildren(true, false)
         this._frameRenderOptions.target = this._rt!
         this._frameRenderOptions.clear = true
+        this._intensity.upload(renderer)
         renderer.render(this._frameRenderOptions)
         this._rtDirty = false
       }
@@ -1481,6 +1483,7 @@ export class HeatmapLayer extends Container {
       this._setFrameChildren(false, true)
       this._frameRenderOptions.target = target
       this._frameRenderOptions.clear = this._rtDirty
+      this._intensity.upload(renderer)
       renderer.render(this._frameRenderOptions)
       this._rtDirty = false
       this._intensity.commitStaging()

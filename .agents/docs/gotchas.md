@@ -84,6 +84,21 @@ Pixi `Buffer.update(size)` uploads from byte zero because this path has no desti
 
 Binding each master chunk directly to the current `PointStore` view removes one JavaScript `Float32Array.set()`, while assigning `Buffer.data` also invalidates Pixi's buffer resource state. A 1M dynamic mixed-interaction probe raised WebGPU layer-update median from 4.7 ms to 8.7 ms and frame p95 from 17.3 ms to 25.1 ms. Restoring the long-lived vertex arrays returned two repeated runs to 4.7–4.8 ms update and 17.2–17.4 ms frame p95. Keep master `Buffer.data` identity stable across replacement frames.
 
+## WebGPU staging slots need a copy-only submission
+
+PixiJS 8.19 sends a complete dirty buffer through one `queue.writeBuffer()` call. A one-million-point retained replacement uploads 12 MB and measured 4.80–5.30 ms inside `HeatmapLayer.update()` on the Apple M1 Pro.
+
+The [WebGPU buffer-mapping explainer](https://gpuweb.github.io/gpuweb/explainer/#buffer-mapping) recommends a rolling list of mapped staging buffers for per-frame uploads. Dawn Wire routes uploads at or above 4 MiB through its large-transfer path (`kWriteXLThreshold`) in [`Queue.cpp`](https://dawn.googlesource.com/dawn/+/f3061c6b07e60059c7f970545e54691d97a1a43c/src/dawn/wire/client/Queue.cpp), which places this 12 MB instance buffer squarely in that path.
+
+`IntensityPass` now writes directly from the retained point source into a four-slot `MAP_WRITE | COPY_SRC` ring, then copies into its stable `VERTEX | COPY_DST` buffers. A same-command-buffer trial placed the copy before the splat render pass and produced a 1M sustained-update p95 of 4.5 ms: slot remapping waited on the long accumulation command buffer and repeatedly reached the fallback path. A separate copy-only submission lets mapping complete after the staging copy. The 180-frame dynamic probes recorded:
+
+| Points | Update median | Update p95 | Ring uploads | Fallbacks |
+| ---: | ---: | ---: | ---: | ---: |
+| 500k | 0.40 ms | 0.50–0.60 ms | 180 | 0 |
+| 1M | 0.50–0.60 ms | 0.80–0.90 ms | 180 | 0 |
+
+The Pixi CPU arrays remain stable for resource identity and WebGL uploads. WebGPU treats the final GPU buffers as authoritative, disables their automatic resource GC, and destroys them through `IntensityPass`. `tests/webgpu-staging-uploader.test.ts` pins copy ranges, four-slot capacity, remapping, and bounded fallback. `scripts/profile-interactive-capacity.mjs` reports ring and fallback counts beside frame metrics.
+
 ## Colorization exposes summed density
 
 The earlier mean mode divided `R = k² × value` by `G = value`, producing `1` at the center of every isolated point and adding denominator weight across the square quad. The public mode now exposes summed density exclusively. R carries `Σ(k² × value)`, G carries diagnostic raw weight inside the circular fragment support, and colorization reads R.

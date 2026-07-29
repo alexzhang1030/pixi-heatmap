@@ -25,17 +25,10 @@ interface GpuBufferSystemLike {
   getGPUBuffer(buffer: Buffer): GPUBuffer
 }
 
-interface GpuEncoderLike {
-  commandEncoder: GPUCommandEncoder | null
-  renderStart(...args: unknown[]): void
-  postrender(...args: unknown[]): void
-}
-
 interface WebgpuRendererLike {
   type: RendererType
   gpu: { device: GPUDevice }
   buffer: GpuBufferSystemLike
-  encoder: GpuEncoderLike
 }
 
 interface PendingCopy {
@@ -43,16 +36,6 @@ interface PendingCopy {
   destination: GPUBuffer
   destinationOffset: number
   size: number
-}
-
-interface PendingBatch {
-  copies: PendingCopy[]
-  submitted(): void
-}
-
-interface RendererUploadHook {
-  pending: PendingBatch[]
-  active: PendingBatch[]
 }
 
 type SlotState = "mapped" | "queued" | "inflight" | "failed" | "destroyed"
@@ -63,8 +46,6 @@ interface StagingSlot {
   state: SlotState
 }
 
-const rendererUploadHooks = new WeakMap<object, RendererUploadHook>()
-
 function asWebgpuRenderer(renderer: Renderer): WebgpuRendererLike | null {
   if (renderer.type !== RendererType.WEBGPU) return null
 
@@ -72,9 +53,7 @@ function asWebgpuRenderer(renderer: Renderer): WebgpuRendererLike | null {
 
   if (
     !candidate.gpu?.device ||
-    typeof candidate.buffer?.getGPUBuffer !== "function" ||
-    typeof candidate.encoder?.renderStart !== "function" ||
-    typeof candidate.encoder.postrender !== "function"
+    typeof candidate.buffer?.getGPUBuffer !== "function"
   ) {
     throw new Error(
       "pixi-heatmap: unsupported PixiJS WebGPU upload internals; expected the renderer shape validated with PixiJS 8.19",
@@ -84,67 +63,14 @@ function asWebgpuRenderer(renderer: Renderer): WebgpuRendererLike | null {
   return candidate as WebgpuRendererLike
 }
 
-function ensureRendererUploadHook(
-  renderer: WebgpuRendererLike,
-): RendererUploadHook {
-  const existing = rendererUploadHooks.get(renderer as object)
-
-  if (existing) return existing
-
-  const encoder = renderer.encoder
-  const originalRenderStart = encoder.renderStart
-  const originalPostrender = encoder.postrender
-  const hook: RendererUploadHook = { pending: [], active: [] }
-
-  encoder.renderStart = function (...args: unknown[]): void {
-    originalRenderStart.apply(this, args)
-
-    const commandEncoder = this.commandEncoder
-
-    if (
-      !commandEncoder ||
-      typeof commandEncoder.copyBufferToBuffer !== "function"
-    ) {
-      throw new Error(
-        "pixi-heatmap: PixiJS WebGPU command encoder is unavailable during renderStart",
-      )
-    }
-
-    const batches = hook.pending.splice(0)
-
-    hook.active.push(...batches)
-    for (const batch of batches) {
-      for (const copy of batch.copies) {
-        commandEncoder.copyBufferToBuffer(
-          copy.source,
-          0,
-          copy.destination,
-          copy.destinationOffset,
-          copy.size,
-        )
-      }
-    }
-  }
-
-  encoder.postrender = function (...args: unknown[]): void {
-    originalPostrender.apply(this, args)
-
-    const batches = hook.active.splice(0)
-
-    for (const batch of batches) batch.submitted()
-  }
-
-  rendererUploadHooks.set(renderer as object, hook)
-
-  return hook
-}
-
 function align4(value: number): number {
   return (value + 3) & ~3
 }
 
 function validateRequest(request: WebgpuUploadRequest): void {
   const sourceEnd = request.sourceFloatOffset + request.floatCount
+  const byteLength = request.floatCount * Float32Array.BYTES_PER_ELEMENT
+  const destinationEnd = request.destinationByteOffset + byteLength
 
   if (
     !Number.isSafeInteger(request.sourceFloatOffset) ||
@@ -158,11 +84,18 @@ function validateRequest(request: WebgpuUploadRequest): void {
   if (
     !Number.isSafeInteger(request.destinationByteOffset) ||
     request.destinationByteOffset < 0 ||
-    request.destinationByteOffset % 4 !== 0
+    request.destinationByteOffset % 4 !== 0 ||
+    destinationEnd > request.destination.descriptor.size
   ) {
     throw new RangeError(
-      "WebGPU upload destination offset must be 4-byte aligned",
+      "WebGPU upload destination range must be aligned and fit the buffer",
     )
+  }
+  if (
+    !Number.isSafeInteger(request.stagingByteCapacity) ||
+    request.stagingByteCapacity < byteLength
+  ) {
+    throw new RangeError("WebGPU staging capacity must cover the upload")
   }
 }
 
@@ -170,9 +103,9 @@ function validateRequest(request: WebgpuUploadRequest): void {
  * Four-slot mapped upload ring for PixiJS WebGPU vertex buffers.
  *
  * Each upload writes directly from the retained point source into mapped
- * staging memory. The next Pixi render records copyBufferToBuffer before its
- * render pass, so the copy and splat draw share one command encoder and queue
- * submission. Slots remap asynchronously after that submission.
+ * staging memory. A small copy-only command buffer is submitted before Pixi's
+ * splat render. The staging slot can remap as soon as its copy completes,
+ * independently from the accumulation draw that consumes the destination.
  */
 export class WebgpuStagingUploader {
   private _device: GPUDevice | null = null
@@ -258,12 +191,21 @@ export class WebgpuStagingUploader {
       this._stagedBytes += size
     }
 
-    const hook = ensureRendererUploadHook(webgpu)
-
-    hook.pending.push({
-      copies,
-      submitted: () => this._remap(slots),
+    const commandEncoder = webgpu.gpu.device.createCommandEncoder({
+      label: "pixi-heatmap-upload-copy",
     })
+
+    for (const copy of copies) {
+      commandEncoder.copyBufferToBuffer(
+        copy.source,
+        0,
+        copy.destination,
+        copy.destinationOffset,
+        copy.size,
+      )
+    }
+    webgpu.gpu.device.queue.submit([commandEncoder.finish()])
+    this._remap(slots)
 
     return true
   }
@@ -343,7 +285,8 @@ export class WebgpuStagingUploader {
       if (
         !used.has(slot) &&
         slot.state === "mapped" &&
-        slot.capacity >= required
+        slot.capacity >= required &&
+        required * 4 > slot.capacity
       ) {
         return slot
       }

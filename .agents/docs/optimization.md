@@ -161,6 +161,15 @@ Cell size 8 measured 23.97 ms at the same input size. Its modest CPU gain accomp
 
 Pixi's WebGPU buffer system calls `queue.writeBuffer` during `Buffer.update`, so the retained million-record replacement submits a 12 MB upload inside `HeatmapLayer.update()`. WebGL uploads during the later draw. Persistent storage submits retained nodes and reduces the measured WebGPU update phase from 4.80 ms to 1.20 ms. The explicit `onSubmittedWorkDone()` waits also include WebGPU queue scheduling and display pacing; ticker performance is measured separately. The seven-sample aggregate WebGPU total spans 29.50–40.70 ms while its input and update medians stay at 18.50 ms and 1.20 ms.
 
+The retained WebGPU path now bypasses Pixi's large `writeBuffer` call. A four-slot mapped staging ring receives each dirty range directly from `PointStore`, and one copy-only submission transfers it into the stable vertex buffer before accumulation. The same one-million-point replacement profiler moves update submission from 4.80 ms to 0.60 ms median. Sustained 180-frame dynamic probes keep all uploads on the ring:
+
+| Points | Layer update median | Layer update p95 | Ring uploads | Fallbacks | Full-frame p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 500k | 0.40 ms | 0.50–0.60 ms | 180 | 0 | 9.00–16.10 ms |
+| 1M | 0.50–0.60 ms | 0.80–0.90 ms | 180 | 0 | 17.20–23.30 ms |
+
+The remaining 1M dynamic main-thread work measures 11.30–11.50 ms median and 12.30 ms p95, led by source mutation plus the validated `setRaw()` replacement. The full-frame result also includes accumulation raster work. Upload submission now sits inside the sub-millisecond budget as its own measured stage.
+
 The persistent-grid profiles remain ingestion and storage evidence. Direct capacity uses `scripts/profile-interactive-capacity.mjs`, actual value-1 records, exact source/splat equality, and native-refresh frame measurements. Aggregate-scale capacity uses `scripts/profile-aggregate-interaction.mjs`, actual unit-record loops, exact processed/source/weight equality, bounded retained nodes, and the same camera trace.
 
 ### Review gates
