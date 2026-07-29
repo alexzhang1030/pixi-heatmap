@@ -3,6 +3,7 @@ import type {
   AggregateResult,
   AggregationStrategy,
 } from "./protocol"
+import type { AggregationStats } from "../aggregate"
 
 /** Immutable aggregation request captured by the owner at submission time. */
 export type AggregateJobInput = Readonly<{
@@ -11,6 +12,7 @@ export type AggregateJobInput = Readonly<{
   count: number
   cellSize: number
   strategy: AggregationStrategy
+  minimumRawMix: number
   width: number
   height: number
   kind: "full" | "append"
@@ -26,6 +28,7 @@ export type AggregateCallback = (
   out: Float32Array,
   count: number,
   request: AggregateJobInput,
+  stats: AggregationStats,
 ) => void
 
 /**
@@ -126,6 +129,7 @@ export class WorkerAggregator {
       count: request.count,
       cellSize: request.cellSize,
       strategy: request.strategy,
+      minimumRawMix: request.minimumRawMix,
       width: request.width,
       height: request.height,
     }
@@ -161,6 +165,7 @@ export class WorkerAggregator {
       result.count >= 0 &&
       result.count <= maxResultCount &&
       hasBuffer &&
+      isValidAggregationStats(result.stats) &&
       result.count * 3 * 4 <= buffer.byteLength
 
     if (validResult) {
@@ -171,6 +176,7 @@ export class WorkerAggregator {
         new Float32Array(buffer, 0, result.count * 3),
         result.count,
         inflight.request,
+        result.stats,
       )
     } else {
       if (hasBuffer) this._store(buffer)
@@ -239,4 +245,21 @@ export class WorkerAggregator {
       this._poolBytes -= retired.byteLength
     }
   }
+}
+
+function isValidAggregationStats(stats: AggregationStats | undefined): boolean {
+  return (
+    stats !== undefined &&
+    ["raw", "centroid", "grid", "blend"].includes(stats.effectiveStrategy) &&
+    ["raw", "centroid", "dense", "sparse"].includes(stats.path) &&
+    Number.isSafeInteger(stats.inputCount) &&
+    stats.inputCount >= 0 &&
+    Number.isSafeInteger(stats.activeCount) &&
+    stats.activeCount >= 0 &&
+    Number.isSafeInteger(stats.gridNodeCount) &&
+    stats.gridNodeCount >= 0 &&
+    Number.isFinite(stats.compressionRatio) &&
+    Number.isFinite(stats.rawMix) &&
+    Number.isFinite(stats.gridMix)
+  )
 }

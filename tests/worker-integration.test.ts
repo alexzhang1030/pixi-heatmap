@@ -8,6 +8,7 @@ import {
   createAggregationScratch,
 } from "../src/data/aggregate"
 
+import type { AggregationStats } from "../src/data/aggregate"
 import type { AggregateJob, AggregateResult } from "../src/data/worker/protocol"
 
 DOMAdapter.set({
@@ -53,6 +54,16 @@ class FakeWorker {
     const outputCount = job.count * (job.strategy === "continuous" ? 2 : 1)
     const out = new Float32Array(job.buffer, 0, outputCount * 3)
     let count = job.count
+    const stats: AggregationStats = {
+      effectiveStrategy: job.strategy === "raw" ? "raw" : "centroid",
+      path: job.strategy === "raw" ? "raw" : "centroid",
+      inputCount: job.count,
+      activeCount: job.count,
+      gridNodeCount: 0,
+      compressionRatio: job.strategy === "raw" ? 1 : 0,
+      rawMix: job.strategy === "raw" ? 1 : 0,
+      gridMix: job.strategy === "raw" ? 0 : 1,
+    }
 
     if (job.strategy === "raw") {
       out.set(points.subarray(0, job.count * 3))
@@ -62,14 +73,29 @@ class FakeWorker {
           ? aggregatePointsContinuous
           : aggregatePoints
 
-      count = aggregate(
-        points,
-        job.count,
-        job.cellSize,
-        out,
-        createAggregationScratch(),
-        { width: job.width, height: job.height },
-      )
+      count =
+        job.strategy === "continuous"
+          ? aggregate(
+              points,
+              job.count,
+              job.cellSize,
+              out,
+              createAggregationScratch(),
+              { width: job.width, height: job.height },
+              stats,
+              job.minimumRawMix,
+            )
+          : aggregate(
+              points,
+              job.count,
+              job.cellSize,
+              out,
+              createAggregationScratch(),
+              { width: job.width, height: job.height },
+            )
+      if (job.strategy === "centroid") {
+        stats.compressionRatio = count / job.count
+      }
     }
     this._messageListener?.({
       data: {
@@ -77,6 +103,7 @@ class FakeWorker {
         id: job.id,
         buffer: job.buffer,
         count,
+        stats,
       },
     } as MessageEvent<AggregateResult>)
   }
@@ -120,6 +147,20 @@ function createGridPoints(count: number): Float32Array {
 
     points[offset] = index % 100
     points[offset + 1] = Math.floor(index / 100) % 100
+    points[offset + 2] = 1
+  }
+
+  return points
+}
+
+function createSparsePoints(count: number): Float32Array {
+  const points = new Float32Array(count * 3)
+
+  for (let index = 0; index < count; index++) {
+    const offset = index * 3
+
+    points[offset] = index * 1_000
+    points[offset + 1] = index % 2
     points[offset + 2] = 1
   }
 
@@ -184,6 +225,7 @@ describe("HeatmapLayer worker aggregation coverage", () => {
       width: 100,
       height: 100,
       aggregation: true,
+      aggregationCellSize: 10,
       worker: true,
       resolution: 1,
       maxIntensity: 10,
@@ -220,6 +262,7 @@ describe("HeatmapLayer worker aggregation coverage", () => {
       width: 100,
       height: 100,
       aggregation: true,
+      aggregationCellSize: 10,
       worker: true,
       resolution: 1,
       maxIntensity: 10,
@@ -254,6 +297,7 @@ describe("HeatmapLayer worker aggregation coverage", () => {
       width: 100,
       height: 100,
       aggregation: true,
+      aggregationCellSize: 10,
       worker: true,
       resolution: 1,
       maxIntensity: 10,
@@ -311,6 +355,81 @@ describe("HeatmapLayer worker aggregation coverage", () => {
     expect(worker.jobs).toHaveLength(1)
     expect(worker.jobs[0]?.cellSize).toBe(2.5)
     expect(worker.jobs[0]?.cellSize).not.toBe(staleCellSize)
+
+    layer.destroy()
+  })
+
+  it("bypasses worker aggregation while the radius-following source is raw", () => {
+    const { renderer, renders } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: true,
+      worker: true,
+      resolution: 1,
+      maxIntensity: 10,
+    })
+    const points = createGridPoints(12_000)
+
+    layer.setRaw(points)
+    layer.update(renderer)
+
+    expect(FakeWorker.instances).toHaveLength(0)
+    expect(renders.at(-1)?.clear).toBe(true)
+    expect(renders.at(-1)?.fullInstances).toBe(12_000)
+
+    layer.destroy()
+  })
+
+  it("enters continuous aggregation through a raw-equivalent count blend", () => {
+    const { renderer } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: true,
+      worker: true,
+      resolution: 1,
+      maxIntensity: 10,
+    })
+
+    layer.setRaw(createGridPoints(12_001))
+    layer.update(renderer)
+
+    const worker = FakeWorker.instances[0]!
+
+    expect(worker.jobs).toHaveLength(1)
+    expect(worker.jobs[0]?.strategy).toBe("continuous")
+    expect(worker.jobs[0]?.minimumRawMix).toBeGreaterThan(0.99)
+
+    layer.destroy()
+  })
+
+  it("reuses an effective raw continuous snapshot across zoom changes", () => {
+    const { renderer } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      radius: 20,
+      aggregation: true,
+      worker: true,
+      resolution: 1,
+      maxIntensity: 10,
+    })
+
+    layer.setRaw(createSparsePoints(20_001))
+    layer.update(renderer)
+
+    const worker = FakeWorker.instances[0]!
+
+    worker.answerNext()
+    layer.update(renderer)
+
+    expect(Reflect.get(layer, "_continuousResultIsRaw")).toBe(true)
+
+    layer.setZoom(2)
+    layer.update(renderer)
+
+    expect(worker.jobs).toHaveLength(0)
 
     layer.destroy()
   })
@@ -455,6 +574,11 @@ describe("HeatmapLayer worker aggregation coverage", () => {
     now = 100
     layer.update(renderer)
 
+    expect(worker.jobs).toHaveLength(0)
+
+    now = 600
+    layer.update(renderer)
+
     expect(worker.jobs).toHaveLength(1)
     expect(worker.jobs[0]?.count).toBe(3)
 
@@ -464,6 +588,45 @@ describe("HeatmapLayer worker aggregation coverage", () => {
     expect(
       renders.some((render) => render.clear && render.fullInstances === 1),
     ).toBe(true)
+
+    layer.destroy()
+  })
+
+  it("bounds continuous append work by rebasing after 32 batches", () => {
+    let now = 0
+
+    vi.spyOn(performance, "now").mockImplementation(() => now)
+
+    const { renderer } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: true,
+      aggregationCellSize: 10,
+      worker: true,
+      resolution: 1,
+      maxIntensity: 10,
+    })
+
+    layer.setRaw(new Float32Array([1, 1, 1]))
+    layer.update(renderer)
+
+    const worker = FakeWorker.instances[0]!
+
+    worker.answerNext()
+    layer.update(renderer)
+
+    for (let batch = 1; batch <= 32; batch++) {
+      now = batch * 100
+      layer.addPoint({ x: batch % 100, y: batch % 100, value: 1 })
+      layer.update(renderer)
+      worker.answerNext()
+      layer.update(renderer)
+
+      expect(worker.jobs).toHaveLength(batch === 32 ? 1 : 0)
+    }
+
+    expect(worker.jobs[0]?.count).toBe(33)
 
     layer.destroy()
   })

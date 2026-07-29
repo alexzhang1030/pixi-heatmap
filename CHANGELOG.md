@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Radius-following aggregation now keeps up to 12,000 active points on the direct raw path and eases into the continuous representation through 20,000 points.
+- Incremental aggregation rebases after 500 ms of input idle, 32 append batches, a 5% tail of at least 1,024 points, or a five-second maximum interval.
+
+### Fixed
+
+- Zero-weight points now leave strategy selection, aggregation output, and rendered density unchanged.
+- Point coordinates, weights, aggregate totals, and centroid outputs now reject values that overflow Float32 storage.
+- Spatial hash cell keys now retain full numeric coordinates beyond the signed 32-bit range.
+- Continuous aggregation now uses a sparse node path for outliers and wide coordinate domains, reports its effective strategy, and reuses effective raw snapshots across zoom changes.
+- Continuous raw/grid transition components below 1% are omitted, removing the full-source instance jump at the edge of the blend.
+
+### Performance
+
+- Radius-following raw snapshots bypass worker transfer and aggregation copies.
+- Generation-stamped dense grids and occupied-index scans keep continuous work proportional to source points plus occupied nodes.
+
 ## [0.3.0] - 2026-07-28
 
 ### Changed

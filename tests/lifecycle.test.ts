@@ -208,6 +208,7 @@ describe("HeatmapLayer lifecycle", () => {
       width: 100,
       height: 100,
       aggregation: true,
+      aggregationCellSize: 10,
       worker: false,
     })
     const first = [

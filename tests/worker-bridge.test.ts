@@ -4,6 +4,7 @@ import { WorkerAggregator } from "../src/data/worker/bridge"
 
 import type { AggregateJob, AggregateResult } from "../src/data/worker/protocol"
 import type { AggregateJobInput } from "../src/data/worker/bridge"
+import type { AggregationStats } from "../src/data/aggregate"
 
 type FakeMessageListener = (event: MessageEvent<AggregateResult>) => void
 type FakeErrorListener = () => void
@@ -12,6 +13,19 @@ type FakeWorkerListener = FakeMessageListener | FakeErrorListener
 interface DeliveredResult {
   end: number
   count: number
+}
+
+function rawStats(count: number): AggregationStats {
+  return {
+    effectiveStrategy: "raw",
+    path: "raw",
+    inputCount: count,
+    activeCount: count,
+    gridNodeCount: 0,
+    compressionRatio: 1,
+    rawMix: 1,
+    gridMix: 0,
+  }
 }
 
 /** Manual-pump worker stand-in: captures posted jobs, answers on demand. */
@@ -47,6 +61,7 @@ class FakeWorker {
         id: job.id + idOffset,
         buffer: job.buffer,
         count: job.count,
+        stats: rawStats(job.count),
       },
     } as MessageEvent<AggregateResult>)
   }
@@ -68,6 +83,7 @@ function makeJob(
     count: end,
     cellSize: 8,
     strategy: "centroid",
+    minimumRawMix: 0,
     width: 100,
     height: 100,
     kind: "full",

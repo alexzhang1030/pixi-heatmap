@@ -4,6 +4,7 @@ import {
   createAggregationScratch,
 } from "../data/aggregate"
 
+import type { AggregationStats } from "../data/aggregate"
 import type { AggregateJob, AggregateResult } from "../data/worker/protocol"
 
 interface WorkerScope {
@@ -29,6 +30,16 @@ if (scope) {
     const outputCount = job.count * (job.strategy === "continuous" ? 2 : 1)
     const out = new Float32Array(job.buffer, 0, outputCount * 3)
     let count = job.count
+    const stats: AggregationStats = {
+      effectiveStrategy: job.strategy === "raw" ? "raw" : "centroid",
+      path: job.strategy === "raw" ? "raw" : "centroid",
+      inputCount: job.count,
+      activeCount: job.count,
+      gridNodeCount: 0,
+      compressionRatio: job.strategy === "raw" ? 1 : count / job.count,
+      rawMix: job.strategy === "raw" ? 1 : 0,
+      gridMix: job.strategy === "raw" ? 0 : 1,
+    }
 
     if (job.strategy !== "raw") {
       const aggregate =
@@ -36,10 +47,26 @@ if (scope) {
           ? aggregatePointsContinuous
           : aggregatePoints
 
-      count = aggregate(points, job.count, job.cellSize, out, scratch, {
-        width: job.width,
-        height: job.height,
-      })
+      count =
+        job.strategy === "continuous"
+          ? aggregate(
+              points,
+              job.count,
+              job.cellSize,
+              out,
+              scratch,
+              { width: job.width, height: job.height },
+              stats,
+              job.minimumRawMix,
+            )
+          : aggregate(points, job.count, job.cellSize, out, scratch, {
+              width: job.width,
+              height: job.height,
+            })
+      if (job.strategy === "centroid") {
+        stats.activeCount = job.count
+        stats.compressionRatio = count / job.count
+      }
     }
 
     const result: AggregateResult = {
@@ -47,6 +74,7 @@ if (scope) {
       id: job.id,
       buffer: job.buffer,
       count,
+      stats,
     }
 
     scope.postMessage(result, [job.buffer])

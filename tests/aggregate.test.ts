@@ -7,6 +7,8 @@ import {
   estimateMaxIntensity,
 } from "../src/data/aggregate"
 
+import type { AggregationStats } from "../src/data/aggregate"
+
 function totalWeight(data: Float32Array, count: number): number {
   let sum = 0
 
@@ -146,6 +148,87 @@ describe("aggregatePoints", () => {
     expect(outCount).toBeGreaterThan(count)
     expect(outCount).toBeLessThanOrEqual(count * 2)
     expect(totalWeight(out, outCount)).toBeCloseTo(count, 4)
+  })
+
+  it("drops a negligible raw blend component before it adds N instances", () => {
+    const count = 100
+    const input = new Float32Array(count * 3)
+
+    for (let index = 0; index < count; index++) {
+      const node = index < 76 ? index : 0
+
+      input.set([(node + 0.5) * 10, 5, 1], index * 3)
+    }
+    const out = new Float32Array(input.length * 2)
+    const stats = {} as AggregationStats
+    const outCount = aggregatePointsContinuous(
+      input,
+      count,
+      10,
+      out,
+      createAggregationScratch(),
+      { width: 760, height: 10 },
+      stats,
+    )
+
+    expect(stats.gridNodeCount).toBe(76)
+    expect(stats.rawMix).toBe(0)
+    expect(stats.effectiveStrategy).toBe("grid")
+    expect(outCount).toBe(76)
+    expect(totalWeight(out, outCount)).toBeCloseTo(count, 4)
+  })
+
+  it("uses sparse grid nodes when dense bounds reject an outlier", () => {
+    const count = 101
+    const input = new Float32Array(count * 3)
+
+    for (let index = 0; index < count - 1; index++) {
+      input.set([50, 50, 1], index * 3)
+    }
+    input.set([1_000, 1_000, 1], (count - 1) * 3)
+
+    const out = new Float32Array(input.length * 2)
+    const stats = {} as AggregationStats
+    const outCount = aggregatePointsContinuous(
+      input,
+      count,
+      10,
+      out,
+      createAggregationScratch(),
+      { width: 100, height: 100 },
+      stats,
+    )
+
+    expect(stats.effectiveStrategy).toBe("grid")
+    expect(stats.gridNodeCount).toBe(8)
+    expect(outCount).toBe(8)
+    expect(totalWeight(out, outCount)).toBeCloseTo(count, 4)
+  })
+
+  it("keeps the count-threshold blend raw while its grid component is negligible", () => {
+    const count = 100
+    const input = new Float32Array(count * 3)
+
+    for (let index = 0; index < count; index++) {
+      input.set([10, 10, 1], index * 3)
+    }
+    const out = new Float32Array(input.length * 2)
+    const stats = {} as AggregationStats
+    const outCount = aggregatePointsContinuous(
+      input,
+      count,
+      10,
+      out,
+      createAggregationScratch(),
+      { width: 100, height: 100 },
+      stats,
+      0.999,
+    )
+
+    expect(stats.effectiveStrategy).toBe("raw")
+    expect(stats.gridMix).toBe(0)
+    expect(outCount).toBe(count)
+    expect(Array.from(out.subarray(0, count * 3))).toEqual(Array.from(input))
   })
 
   it("supports in-place continuous grid and raw blending", () => {

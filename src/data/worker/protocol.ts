@@ -1,3 +1,5 @@
+import type { AggregationStats } from "../aggregate"
+
 export type AggregationStrategy = "centroid" | "continuous" | "raw"
 
 export interface AggregateJob {
@@ -11,6 +13,7 @@ export interface AggregateJob {
   count: number
   cellSize: number
   strategy: AggregationStrategy
+  minimumRawMix: number
   width: number
   height: number
 }
@@ -21,4 +24,5 @@ export interface AggregateResult {
   /** Transferred back holding the in-place aggregated triples. */
   buffer: ArrayBuffer
   count: number
+  stats: AggregationStats
 }

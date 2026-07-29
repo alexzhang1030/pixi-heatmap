@@ -91,7 +91,7 @@ heatmap.rotateTo(0);
 | `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
 | `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates cached, accumulation-format-aware kernel peaks across radius, applies physical bounds, and eases refined corrections on float targets through CPU-only estimation. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
-| `aggregation` | `boolean` | `true` | Keep up to 16,384 radius-following points as raw splats, then use a continuous bilinear grid for larger datasets. |
+| `aggregation` | `boolean` | `true` | Keep up to 12,000 active radius-following points as direct raw splats, blend gradually through 20,000 points, then use a continuous bilinear grid with sparse outlier support. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
 | `aggregationMode` | `'sum'` | `'sum'` | Combine overlapping point values by summation. |
 | `worker` | `boolean \| 'auto'` | `'auto'` | Offload aggregation to a Web Worker; falls back to inline. |
@@ -102,8 +102,7 @@ heatmap.rotateTo(0);
 
 `setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `clear()` · `moveTo(x, y)` · `moveBy(dx, dy)` · `zoomTo(scale, anchorX?, anchorY?)` · `zoomBy(factor, anchorX?, anchorY?)` · `rotateTo(radians, anchorX?, anchorY?)` · `rotateBy(delta, anchorX?, anchorY?)` · `setOpacity(opacity)` · `setZoom(zoom)` (kernel compensation) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
 
-Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1).
-Coordinates must be finite; values must be finite and non-negative.
+Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1). Coordinates and values must remain finite after Float32 encoding, values are non-negative, and zero-value records are discarded.
 `setRaw` accepts allocation-light interleaved `(x, y, weight)` triples with the same constraints.
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 `minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.

@@ -11,12 +11,15 @@ export interface AggregationScratch {
   stamp: Int32Array
   denseSlot: Int32Array
   denseSum: Float32Array
+  denseStamp: Int32Array
+  continuousWeight: Float64Array
   estimateData: Float32Array
   pointNext: Int32Array
   candidateIndex: Int32Array
   candidateValue: Float64Array
   mode: Float64Array
   generation: number
+  denseGeneration: number
 }
 
 export interface AggregationBounds {
@@ -27,6 +30,17 @@ export interface AggregationBounds {
 }
 
 export type IntensityEstimatePrecision = "float32" | "float16"
+
+export interface AggregationStats {
+  effectiveStrategy: "raw" | "centroid" | "grid" | "blend"
+  path: "raw" | "centroid" | "dense" | "sparse"
+  inputCount: number
+  activeCount: number
+  gridNodeCount: number
+  compressionRatio: number
+  rawMix: number
+  gridMix: number
+}
 
 interface DenseLayout {
   minCellX: number
@@ -39,6 +53,7 @@ interface DenseLayout {
 const MAX_DENSE_CELLS = 4 * 1024 * 1024
 const MAX_DENSE_CELLS_PER_POINT = 24
 const CONTINUOUS_RAW_BLEND_START = 0.75
+const CONTINUOUS_COMPONENT_EPSILON = 0.01
 
 function nextPowerOfTwo(value: number): number {
   const target = Math.max(1, Math.ceil(value))
@@ -51,21 +66,23 @@ function nextPowerOfTwo(value: number): number {
 
 export function createAggregationScratch(tableSize = 4096): AggregationScratch {
   const size = nextPowerOfTwo(tableSize)
-  const denseBuffer = new ArrayBuffer(0)
 
   return {
     cellX: new Float64Array(size),
     cellY: new Float64Array(size),
     slot: new Int32Array(size),
     stamp: new Int32Array(size),
-    denseSlot: new Int32Array(denseBuffer),
-    denseSum: new Float32Array(denseBuffer),
+    denseSlot: new Int32Array(0),
+    denseSum: new Float32Array(0),
+    denseStamp: new Int32Array(0),
+    continuousWeight: new Float64Array(0),
     estimateData: new Float32Array(0),
     pointNext: new Int32Array(0),
     candidateIndex: new Int32Array(8),
     candidateValue: new Float64Array(8),
     mode: new Float64Array(4),
     generation: 0,
+    denseGeneration: 0,
   }
 }
 
@@ -152,10 +169,12 @@ function getContinuousDenseLayout(
 function ensureDenseCapacity(scratch: AggregationScratch, cells: number): void {
   if (scratch.denseSlot.length >= cells) return
 
-  const buffer = new ArrayBuffer(nextPowerOfTwo(cells) * 4)
+  const capacity = nextPowerOfTwo(cells)
 
-  scratch.denseSlot = new Int32Array(buffer)
-  scratch.denseSum = new Float32Array(buffer)
+  scratch.denseSlot = new Int32Array(capacity)
+  scratch.denseSum = new Float32Array(capacity)
+  scratch.denseStamp = new Int32Array(capacity)
+  scratch.denseGeneration = 0
 }
 
 function ensureScratchCapacity(
@@ -192,6 +211,21 @@ function nextScratchGeneration(scratch: AggregationScratch): number {
   }
 
   scratch.generation = generation
+
+  return generation
+}
+
+function nextDenseGeneration(scratch: AggregationScratch): number {
+  const generation = (scratch.denseGeneration + 1) | 0
+
+  if (generation <= 0) {
+    scratch.denseStamp.fill(0)
+    scratch.denseGeneration = 1
+
+    return 1
+  }
+
+  scratch.denseGeneration = generation
 
   return generation
 }
@@ -251,26 +285,235 @@ export function aggregatePointsContinuous(
   out: Float32Array,
   scratch: AggregationScratch,
   bounds?: AggregationBounds,
+  stats?: AggregationStats,
+  minimumRawMix = 0,
 ): number {
-  const layout = getContinuousDenseLayout(bounds, cellSize, count)
+  const activeCount = countPositiveWeights(data, count)
 
-  if (!layout || !bounds) return copyRawPoints(data, count, out)
+  if (activeCount === 0) {
+    writeAggregationStats(stats, {
+      effectiveStrategy: "raw",
+      path: "raw",
+      inputCount: count,
+      activeCount: 0,
+      gridNodeCount: 0,
+      compressionRatio: 0,
+      rawMix: 1,
+      gridMix: 0,
+    })
 
+    return 0
+  }
+
+  const layout = getContinuousDenseLayout(bounds, cellSize, activeCount)
+  let path: "dense" | "sparse" = "dense"
+  let gridNodeCount =
+    layout && bounds
+      ? accumulateContinuousDense(data, count, cellSize, scratch, layout)
+      : -1
+
+  if (gridNodeCount < 0) {
+    path = "sparse"
+    gridNodeCount = accumulateContinuousSparse(
+      data,
+      count,
+      activeCount,
+      cellSize,
+      scratch,
+    )
+  }
+
+  if (gridNodeCount < 0) {
+    const rawCount = copyRawPoints(data, count, out)
+
+    writeAggregationStats(stats, {
+      effectiveStrategy: "raw",
+      path: "raw",
+      inputCount: count,
+      activeCount,
+      gridNodeCount: 0,
+      compressionRatio: 1,
+      rawMix: 1,
+      gridMix: 0,
+    })
+
+    return rawCount
+  }
+
+  const compressionRatio = gridNodeCount / activeCount
+  const blendProgress = Math.min(
+    1,
+    Math.max(
+      0,
+      (compressionRatio - CONTINUOUS_RAW_BLEND_START) /
+        (1 - CONTINUOUS_RAW_BLEND_START),
+    ),
+  )
+  const compressionRawMix =
+    blendProgress * blendProgress * (3 - 2 * blendProgress)
+  const countRawMix = Math.min(1, Math.max(0, minimumRawMix))
+  let rawMix = 1 - (1 - compressionRawMix) * (1 - countRawMix)
+
+  if (rawMix < CONTINUOUS_COMPONENT_EPSILON) {
+    rawMix = 0
+  } else if (1 - rawMix < CONTINUOUS_COMPONENT_EPSILON) {
+    rawMix = 1
+  }
+
+  if (rawMix === 1) {
+    const rawCount = copyRawPoints(data, count, out)
+
+    writeAggregationStats(stats, {
+      effectiveStrategy: "raw",
+      path,
+      inputCount: count,
+      activeCount,
+      gridNodeCount,
+      compressionRatio,
+      rawMix: 1,
+      gridMix: 0,
+    })
+
+    return rawCount
+  }
+  const includeRaw = rawMix > 0
+  const outCount = gridNodeCount + (includeRaw ? activeCount : 0)
+
+  if (outCount > Math.floor(out.length / 3)) {
+    const rawCount = copyRawPoints(data, count, out)
+
+    writeAggregationStats(stats, {
+      effectiveStrategy: "raw",
+      path: "raw",
+      inputCount: count,
+      activeCount,
+      gridNodeCount,
+      compressionRatio,
+      rawMix: 1,
+      gridMix: 0,
+    })
+
+    return rawCount
+  }
+
+  let outputIndex = 0
+  const gridMix = 1 - rawMix
+  const inPlace = sharesBackingStart(data, out)
+
+  if (includeRaw && inPlace) {
+    let rawIndex = activeCount - 1
+
+    for (let index = count - 1; index >= 0; index--) {
+      const inputOffset = index * 3
+      const weight = data[inputOffset + 2]!
+
+      if (weight === 0) continue
+      const outputOffset = (gridNodeCount + rawIndex) * 3
+
+      out[outputOffset] = data[inputOffset]!
+      out[outputOffset + 1] = data[inputOffset + 1]!
+      out[outputOffset + 2] = weight * rawMix
+      rawIndex--
+    }
+  }
+
+  for (let node = 0; node < gridNodeCount; node++) {
+    const hashOrGridIndex =
+      path === "dense" ? scratch.denseSlot[node]! : scratch.pointNext[node]!
+    const weight =
+      path === "dense"
+        ? scratch.denseSum[hashOrGridIndex]!
+        : scratch.continuousWeight[node]!
+
+    if (weight === 0) continue
+
+    const offset = outputIndex * 3
+    let cellX: number
+    let cellY: number
+
+    if (path === "dense") {
+      const row = Math.floor(hashOrGridIndex / layout!.columns)
+      const column = hashOrGridIndex - row * layout!.columns
+
+      cellX = layout!.minCellX + column
+      cellY = layout!.minCellY + row
+    } else {
+      cellX = scratch.cellX[hashOrGridIndex]!
+      cellY = scratch.cellY[hashOrGridIndex]!
+    }
+
+    out[offset] = (cellX + 0.5) * cellSize
+    out[offset + 1] = (cellY + 0.5) * cellSize
+    out[offset + 2] = weight * gridMix
+    outputIndex++
+  }
+
+  if (includeRaw && !inPlace) {
+    for (let index = 0; index < count; index++) {
+      const inputOffset = index * 3
+      const weight = data[inputOffset + 2]!
+
+      if (weight === 0) continue
+      const outputOffset = outputIndex * 3
+
+      out[outputOffset] = data[inputOffset]!
+      out[outputOffset + 1] = data[inputOffset + 1]!
+      out[outputOffset + 2] = weight * rawMix
+      outputIndex++
+    }
+  }
+
+  writeAggregationStats(stats, {
+    effectiveStrategy: includeRaw ? "blend" : "grid",
+    path,
+    inputCount: count,
+    activeCount,
+    gridNodeCount,
+    compressionRatio,
+    rawMix,
+    gridMix,
+  })
+
+  return outputIndex
+}
+
+function countPositiveWeights(data: Float32Array, count: number): number {
+  let activeCount = 0
+
+  for (let index = 0; index < count; index++) {
+    if (data[index * 3 + 2]! > 0) activeCount++
+  }
+
+  return activeCount
+}
+
+function writeAggregationStats(
+  target: AggregationStats | undefined,
+  value: AggregationStats,
+): void {
+  if (target) Object.assign(target, value)
+}
+
+function accumulateContinuousDense(
+  data: Float32Array,
+  count: number,
+  cellSize: number,
+  scratch: AggregationScratch,
+  layout: DenseLayout,
+): number {
   ensureDenseCapacity(scratch, layout.cells)
 
-  const weights = scratch.denseSum
-
-  weights.fill(0, 0, layout.cells)
-
+  const generation = nextDenseGeneration(scratch)
   const invCell = 1 / cellSize
+  let gridNodeCount = 0
 
   for (let index = 0; index < count; index++) {
     const offset = index * 3
-    const x = data[offset]!
-    const y = data[offset + 1]!
     const weight = data[offset + 2]!
-    const continuousX = x * invCell - 0.5
-    const continuousY = y * invCell - 0.5
+
+    if (weight === 0) continue
+    const continuousX = data[offset]! * invCell - 0.5
+    const continuousY = data[offset + 1]! * invCell - 0.5
     const cellX = Math.floor(continuousX)
     const cellY = Math.floor(continuousY)
     const gridX = cellX - layout.minCellX
@@ -282,95 +525,154 @@ export function aggregatePointsContinuous(
       gridY < 0 ||
       gridY + 1 >= layout.rows
     ) {
-      return copyRawPoints(data, count, out)
+      return -1
     }
 
     const fractionX = continuousX - cellX
     const fractionY = continuousY - cellY
     const topLeft = gridY * layout.columns + gridX
 
-    weights[topLeft] =
-      weights[topLeft]! + weight * (1 - fractionX) * (1 - fractionY)
-    weights[topLeft + 1] =
-      weights[topLeft + 1]! + weight * fractionX * (1 - fractionY)
-    weights[topLeft + layout.columns] =
-      weights[topLeft + layout.columns]! + weight * (1 - fractionX) * fractionY
-    weights[topLeft + layout.columns + 1] =
-      weights[topLeft + layout.columns + 1]! + weight * fractionX * fractionY
+    gridNodeCount = addDenseContinuousWeight(
+      scratch,
+      generation,
+      topLeft,
+      weight * (1 - fractionX) * (1 - fractionY),
+      gridNodeCount,
+    )
+    gridNodeCount = addDenseContinuousWeight(
+      scratch,
+      generation,
+      topLeft + 1,
+      weight * fractionX * (1 - fractionY),
+      gridNodeCount,
+    )
+    gridNodeCount = addDenseContinuousWeight(
+      scratch,
+      generation,
+      topLeft + layout.columns,
+      weight * (1 - fractionX) * fractionY,
+      gridNodeCount,
+    )
+    gridNodeCount = addDenseContinuousWeight(
+      scratch,
+      generation,
+      topLeft + layout.columns + 1,
+      weight * fractionX * fractionY,
+      gridNodeCount,
+    )
   }
 
+  return gridNodeCount
+}
+
+function addDenseContinuousWeight(
+  scratch: AggregationScratch,
+  generation: number,
+  index: number,
+  contribution: number,
+  gridNodeCount: number,
+): number {
+  if (contribution <= 0 || Math.fround(contribution) === 0) {
+    return gridNodeCount
+  }
+
+  if (scratch.denseStamp[index] !== generation) {
+    scratch.denseStamp[index] = generation
+    scratch.denseSum[index] = contribution
+    scratch.denseSlot[gridNodeCount] = index
+
+    return gridNodeCount + 1
+  }
+
+  scratch.denseSum[index] = scratch.denseSum[index]! + contribution
+
+  return gridNodeCount
+}
+
+function accumulateContinuousSparse(
+  data: Float32Array,
+  count: number,
+  activeCount: number,
+  cellSize: number,
+  scratch: AggregationScratch,
+): number {
+  ensureScratchCapacity(scratch, activeCount)
+  ensureContinuousCapacity(scratch, activeCount)
+
+  const generation = nextScratchGeneration(scratch)
+  const mask = scratch.slot.length - 1
+  const invCell = 1 / cellSize
   let gridNodeCount = 0
 
-  for (let index = 0; index < layout.cells; index++) {
-    if (weights[index] !== 0) gridNodeCount++
-  }
-  const compressionRatio = gridNodeCount / count
-  const blendProgress = Math.min(
-    1,
-    Math.max(
-      0,
-      (compressionRatio - CONTINUOUS_RAW_BLEND_START) /
-        (1 - CONTINUOUS_RAW_BLEND_START),
-    ),
-  )
-  const rawMix = blendProgress * blendProgress * (3 - 2 * blendProgress)
-
-  if (rawMix >= 1) {
-    return copyRawPoints(data, count, out)
-  }
-  const includeRaw = rawMix > 0
-  const outCount = gridNodeCount + (includeRaw ? count : 0)
-
-  if (outCount > Math.floor(out.length / 3)) {
-    return copyRawPoints(data, count, out)
-  }
-
-  let outputIndex = 0
-  const gridMix = 1 - rawMix
-  const inPlace = sharesBackingStart(data, out)
-
-  if (includeRaw && inPlace) {
-    for (let index = count - 1; index >= 0; index--) {
-      const inputOffset = index * 3
-      const outputOffset = (gridNodeCount + index) * 3
-      const x = data[inputOffset]!
-      const y = data[inputOffset + 1]!
-      const weight = data[inputOffset + 2]!
-
-      out[outputOffset] = x
-      out[outputOffset + 1] = y
-      out[outputOffset + 2] = weight * rawMix
-    }
-  }
-
-  for (let index = 0; index < layout.cells; index++) {
-    const weight = weights[index]!
+  for (let index = 0; index < count; index++) {
+    const offset = index * 3
+    const weight = data[offset + 2]!
 
     if (weight === 0) continue
+    const continuousX = data[offset]! * invCell - 0.5
+    const continuousY = data[offset + 1]! * invCell - 0.5
 
-    const row = Math.floor(index / layout.columns)
-    const column = index - row * layout.columns
-    const offset = outputIndex * 3
+    if (!Number.isFinite(continuousX) || !Number.isFinite(continuousY)) {
+      return -1
+    }
+    const cellX = Math.floor(continuousX)
+    const cellY = Math.floor(continuousY)
+    const fractionX = continuousX - cellX
+    const fractionY = continuousY - cellY
+    const contributions = [
+      weight * (1 - fractionX) * (1 - fractionY),
+      weight * fractionX * (1 - fractionY),
+      weight * (1 - fractionX) * fractionY,
+      weight * fractionX * fractionY,
+    ] as const
+    const nodeX = [cellX, cellX + 1, cellX, cellX + 1] as const
+    const nodeY = [cellY, cellY, cellY + 1, cellY + 1] as const
 
-    out[offset] = (layout.minCellX + column + 0.5) * cellSize
-    out[offset + 1] = (layout.minCellY + row + 0.5) * cellSize
-    out[offset + 2] = weight * gridMix
-    outputIndex++
-  }
+    for (let node = 0; node < 4; node++) {
+      const contribution = contributions[node]!
 
-  if (includeRaw && !inPlace) {
-    for (let index = 0; index < count; index++) {
-      const inputOffset = index * 3
-      const outputOffset = outputIndex * 3
+      if (contribution <= 0 || Math.fround(contribution) === 0) continue
+      let hashIndex = hashCell(nodeX[node]!, nodeY[node]!) & mask
 
-      out[outputOffset] = data[inputOffset]!
-      out[outputOffset + 1] = data[inputOffset + 1]!
-      out[outputOffset + 2] = data[inputOffset + 2]! * rawMix
-      outputIndex++
+      while (
+        scratch.stamp[hashIndex] === generation &&
+        (scratch.cellX[hashIndex] !== nodeX[node] ||
+          scratch.cellY[hashIndex] !== nodeY[node])
+      ) {
+        hashIndex = (hashIndex + 1) & mask
+      }
+
+      if (scratch.stamp[hashIndex] !== generation) {
+        if (gridNodeCount >= activeCount) return -1
+        scratch.stamp[hashIndex] = generation
+        scratch.cellX[hashIndex] = nodeX[node]!
+        scratch.cellY[hashIndex] = nodeY[node]!
+        scratch.slot[hashIndex] = gridNodeCount
+        scratch.pointNext[gridNodeCount] = hashIndex
+        scratch.continuousWeight[gridNodeCount] = contribution
+        gridNodeCount++
+      } else {
+        const outputIndex = scratch.slot[hashIndex]!
+
+        scratch.continuousWeight[outputIndex] =
+          scratch.continuousWeight[outputIndex]! + contribution
+      }
     }
   }
 
-  return outCount
+  return gridNodeCount
+}
+
+function ensureContinuousCapacity(
+  scratch: AggregationScratch,
+  count: number,
+): void {
+  if (scratch.continuousWeight.length < count) {
+    scratch.continuousWeight = new Float64Array(nextPowerOfTwo(count))
+  }
+  if (scratch.pointNext.length < count) {
+    scratch.pointNext = new Int32Array(nextPowerOfTwo(count))
+  }
 }
 
 function sharesBackingStart(data: Float32Array, out: Float32Array): boolean {
@@ -408,9 +710,21 @@ function copyRawPoints(
   count: number,
   out: Float32Array,
 ): number {
-  out.set(data.subarray(0, count * 3))
+  let outputIndex = 0
 
-  return count
+  for (let index = 0; index < count; index++) {
+    const inputOffset = index * 3
+
+    if (data[inputOffset + 2] === 0) continue
+    const outputOffset = outputIndex * 3
+
+    out[outputOffset] = data[inputOffset]!
+    out[outputOffset + 1] = data[inputOffset + 1]!
+    out[outputOffset + 2] = data[inputOffset + 2]!
+    outputIndex++
+  }
+
+  return outputIndex
 }
 
 function aggregatePointsDense(

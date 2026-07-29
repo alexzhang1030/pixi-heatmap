@@ -28,7 +28,11 @@ import {
 } from "./types"
 import { ensureWebgpuPipelineFormats } from "./webgpu-pipeline-format"
 
-import type { AggregationBounds, AggregationScratch } from "./data/aggregate"
+import type {
+  AggregationBounds,
+  AggregationScratch,
+  AggregationStats,
+} from "./data/aggregate"
 import type { AggregationStrategy } from "./data/worker/protocol"
 import type {
   HeatmapGradient,
@@ -47,13 +51,18 @@ const UNORM8_HALF_STEP = 0.5 / 255
 const SYNC_RESULT_POOL_LIMIT = 4
 const SYNC_RESULT_MIN_POINTS = 1024
 const AUTO_MAX_SETTLE_MS = 150
-const AGGREGATION_REBASE_SETTLE_MS = 75
+const AGGREGATION_REBASE_IDLE_MS = 500
+const AGGREGATION_REBASE_TAIL_RATIO = 0.05
+const AGGREGATION_REBASE_MIN_TAIL_POINTS = 1_024
+const AGGREGATION_REBASE_BATCH_LIMIT = 32
+const AGGREGATION_REBASE_MAX_INTERVAL_MS = 5_000
 const ZOOM_AGGREGATION_INTERVAL_MS = 16
 const AUTO_MAX_SAMPLE_LIMIT = 128
 const AUTO_MAX_CALIBRATION_RADIUS_RATIOS = [0.25, 0.5, 2, 4] as const
 const AUTO_MAX_TRANSITION_MS = 120
 const AUTO_MAX_TRANSITION_EPSILON = 0.001
-const RADIUS_FOLLOWING_RAW_POINT_LIMIT = 16_384
+const RADIUS_FOLLOWING_RAW_POINT_LIMIT = 12_000
+const RADIUS_FOLLOWING_CONTINUOUS_POINT_LIMIT = 20_000
 
 interface AutoMaxSample {
   radius: number
@@ -71,10 +80,12 @@ interface SplatResult {
   count: number
   append: boolean
   strategy: AggregationStrategy
+  stats: AggregationStats
   preserveAutoMaxSamples: boolean
   /** Cell size used to build this result, for matching zoom refinements. */
   aggregationCellSize: number
   /** store.count captured at submit time — the tail cursor this job covers. */
+  start: number
   end: number
   release: ReleaseFn | null
 }
@@ -185,6 +196,11 @@ export class HeatmapLayer extends Container {
   private _aggregationNeedsResubmit = false
   /** Idle deadline for reconciling incremental batches into one full field. */
   private _aggregationRebaseDueAt = 0
+  private _aggregationAppendBatches = 0
+  private _aggregationTailPoints = 0
+  private _lastFullAggregationAt = 0
+  /** Current continuous snapshot already contains the exact raw source. */
+  private _continuousResultIsRaw = false
   /** Dataset identity; tail appends retain it, wholesale replacement bumps it. */
   private _sourceVersion = 0
   /** Aggregation configuration identity for cell/bounds/strategy changes. */
@@ -324,6 +340,7 @@ export class HeatmapLayer extends Container {
   }
 
   addPoint(point: HeatmapPoint): void {
+    const previousStrategy = this._aggregationStrategy()
     const previousCount = this._store.count
     const bornFrame =
       this._options.decay > 0 && !this._fullSplatNeeded
@@ -332,13 +349,24 @@ export class HeatmapLayer extends Container {
 
     this._store.addPoint(point, bornFrame)
     if (this._store.count === previousCount) return
+    this._continuousResultIsRaw = false
+    if (
+      this._options.aggregation &&
+      previousStrategy !== this._aggregationStrategy()
+    ) {
+      this._resetAggregationSync()
+      this._fullSplatNeeded = true
+      this._syncColorizeVisibility()
+
+      return
+    }
     if (this._options.aggregation && this._options.decay === 0) {
       this._resplatAggregationMasterWhilePending = false
       this._aggregationDesiredEnd = this._store.count
       this._aggregationNeedsResubmit = true
       if (this._aggregationStrategy() !== "raw") {
         this._aggregationRebaseDueAt =
-          performance.now() + AGGREGATION_REBASE_SETTLE_MS
+          performance.now() + AGGREGATION_REBASE_IDLE_MS
       }
     }
     this._clearAutoMaxSamples()
@@ -392,6 +420,10 @@ export class HeatmapLayer extends Container {
     this._aggregationDesiredEnd = this._store.count
     this._aggregationNeedsResubmit = this._store.count > 0
     this._aggregationRebaseDueAt = 0
+    this._aggregationAppendBatches = 0
+    this._aggregationTailPoints = 0
+    this._lastFullAggregationAt = 0
+    this._continuousResultIsRaw = false
     this._appendsSinceSync = false
     this._resplatAggregationMasterWhilePending = false
   }
@@ -563,6 +595,7 @@ export class HeatmapLayer extends Container {
       this._options.aggregation &&
       this._store.count > 0 &&
       !this._store.dirty &&
+      !this._continuousResultIsRaw &&
       this._aggregationStrategy() !== "raw"
     ) {
       this._deferZoomAggregation(now)
@@ -645,6 +678,7 @@ export class HeatmapLayer extends Container {
       this._options.aggregation &&
       this._store.count > 0 &&
       aggregationCellChanged &&
+      !this._continuousResultIsRaw &&
       this._aggregationStrategy() !== "raw"
     ) {
       this._resetAggregationSync()
@@ -683,7 +717,12 @@ export class HeatmapLayer extends Container {
     } else {
       if (!wasAuto) this._setAutoMaxAnchor(this._maxIntensity)
 
-      if (this._options.aggregation && this._store.count > 0) {
+      if (
+        this._options.aggregation &&
+        this._store.count > 0 &&
+        !this._continuousResultIsRaw &&
+        this._aggregationStrategy() !== "raw"
+      ) {
         this._resetAggregationSync()
         this._appendsSinceSync = true
         this._fullSplatNeeded = true
@@ -705,6 +744,7 @@ export class HeatmapLayer extends Container {
     if (
       this._options.aggregation &&
       this._store.count > 0 &&
+      !this._continuousResultIsRaw &&
       this._aggregationStrategy() === "continuous"
     ) {
       this._resetAggregationSync()
@@ -816,7 +856,10 @@ export class HeatmapLayer extends Container {
             this._trackIncremental(dirtyMin, dirtyMax)
           }
         }
-      } else if (this._options.aggregation) {
+      } else if (
+        this._options.aggregation &&
+        this._aggregationStrategy() !== "raw"
+      ) {
         // Pure tail appends aggregate among themselves and splat additively
         // onto the existing field. Jobs start at _aggTailStart so work that
         // arrived during worker backpressure remains covered. Replacement
@@ -831,22 +874,8 @@ export class HeatmapLayer extends Container {
           incremental,
         )
       } else {
-        const incrementalAppend =
-          this._store.appendOnly && !this._fullSplatNeeded
-
-        if (incrementalAppend) {
-          this._masterSplatBuffersStale = true
-        } else {
-          this._intensity.write(
-            this._store.data,
-            this._store.count,
-            dirtyMin,
-            dirtyMax,
-          )
-          this._masterSplatBuffersStale = false
-        }
-        this._trackIncremental(dirtyMin, dirtyMax)
-        this._updateAutoMaxThrottled()
+        if (this._options.aggregation) this._syncRawAggregationCoverage()
+        this._stageDirectStoreChange(dirtyMin, dirtyMax)
       }
 
       this._store.clearDirty()
@@ -856,6 +885,36 @@ export class HeatmapLayer extends Container {
     this._scheduleAggregationRebase(now)
     this._render(renderer)
     this._submitUncoveredAggregation()
+  }
+
+  private _stageDirectStoreChange(dirtyMin: number, dirtyMax: number): void {
+    const incrementalAppend = this._store.appendOnly && !this._fullSplatNeeded
+
+    if (incrementalAppend) {
+      this._masterSplatBuffersStale = true
+    } else {
+      this._intensity.write(
+        this._store.data,
+        this._store.count,
+        dirtyMin,
+        dirtyMax,
+      )
+      this._masterSplatBuffersStale = false
+    }
+    this._trackIncremental(dirtyMin, dirtyMax)
+    this._updateAutoMaxThrottled()
+  }
+
+  private _syncRawAggregationCoverage(): void {
+    this._aggTailStart = this._store.count
+    this._aggregationDesiredEnd = this._store.count
+    this._aggregationNeedsResubmit = false
+    this._aggregationRebaseDueAt = 0
+    this._aggregationAppendBatches = 0
+    this._aggregationTailPoints = 0
+    this._lastFullAggregationAt = performance.now()
+    this._appendsSinceSync = false
+    this._fullAggregationPending = false
   }
 
   private _render(renderer: Renderer): void {
@@ -1029,6 +1088,7 @@ export class HeatmapLayer extends Container {
   private _aggregateDecayAppend(dirtyMin: number, dirtyMax: number): void {
     const count = dirtyMax - dirtyMin + 1
     const strategy = this._aggregationStrategy()
+    const stats = this._createAggregationStats(strategy, count)
 
     this._ensureAggregationOutput(count, strategy)
 
@@ -1037,6 +1097,7 @@ export class HeatmapLayer extends Container {
       count,
       this._aggOut,
       strategy,
+      stats,
     )
 
     this._pendingSplats.push({
@@ -1044,8 +1105,10 @@ export class HeatmapLayer extends Container {
       count: outCount,
       append: true,
       strategy,
+      stats,
       preserveAutoMaxSamples: false,
       aggregationCellSize: this._options.aggregationCellSize,
+      start: dirtyMin,
       end: this._store.count,
       release: null,
     })
@@ -1155,6 +1218,7 @@ export class HeatmapLayer extends Container {
 
     const { aggregationCellSize } = this._options
     const strategy = this._aggregationStrategy()
+    const minimumRawMix = this._continuousMinimumRawMix()
     const configKey = this._aggregationConfigKey()
     const jobStart = append ? start : 0
     const end = this._store.count
@@ -1191,6 +1255,7 @@ export class HeatmapLayer extends Container {
         count,
         cellSize: aggregationCellSize,
         strategy,
+        minimumRawMix,
         width: this._options.width,
         height: this._options.height,
         kind: append ? "append" as const : "full" as const,
@@ -1202,7 +1267,7 @@ export class HeatmapLayer extends Container {
       }
       const submitted = this._aggregator.submit(
         request,
-        (out, outCount, completed) => {
+        (out, outCount, completed, stats) => {
           if (completed.kind === "full") {
             this._fullAggregationPending = false
           }
@@ -1229,8 +1294,10 @@ export class HeatmapLayer extends Container {
             count: outCount,
             append: completedAppend,
             strategy: completed.strategy,
+            stats,
             preserveAutoMaxSamples,
             aggregationCellSize: completed.cellSize,
+            start: completed.start,
             end: completed.end,
             generation: completed.generation,
             sourceVersion: completed.sourceVersion,
@@ -1254,12 +1321,15 @@ export class HeatmapLayer extends Container {
 
     this._aggregationNeedsResubmit = false
     this._ensureAggregationOutput(count, strategy)
+    const stats = this._createAggregationStats(strategy, count)
 
     const outCount = this._aggregatePoints(
       this._store.data.subarray(jobStart * 3, end * 3),
       count,
       this._aggOut,
       strategy,
+      stats,
+      minimumRawMix,
     )
 
     const resultData = this._takeSyncResult(outCount)
@@ -1273,8 +1343,10 @@ export class HeatmapLayer extends Container {
       count: outCount,
       append,
       strategy,
+      stats,
       preserveAutoMaxSamples,
       aggregationCellSize,
+      start: jobStart,
       end,
       generation: this._aggregationGeneration,
       sourceVersion: this._sourceVersion,
@@ -1374,9 +1446,21 @@ export class HeatmapLayer extends Container {
   }
 
   private _scheduleAggregationRebase(now: number): void {
+    const tailPressure =
+      this._aggregationTailPoints >= AGGREGATION_REBASE_MIN_TAIL_POINTS &&
+      this._aggregationTailPoints >=
+        this._store.count * AGGREGATION_REBASE_TAIL_RATIO
+    const batchPressure =
+      this._aggregationAppendBatches >= AGGREGATION_REBASE_BATCH_LIMIT
+    const agePressure =
+      this._lastFullAggregationAt > 0 &&
+      now - this._lastFullAggregationAt >= AGGREGATION_REBASE_MAX_INTERVAL_MS
+    const idle =
+      this._aggregationRebaseDueAt > 0 && now >= this._aggregationRebaseDueAt
+
     if (
       this._aggregationRebaseDueAt === 0 ||
-      now < this._aggregationRebaseDueAt ||
+      (!idle && !tailPressure && !batchPressure && !agePressure) ||
       !this._appendsSinceSync ||
       this._aggregationStrategy() === "raw" ||
       this._fullAggregationPending ||
@@ -1426,16 +1510,27 @@ export class HeatmapLayer extends Container {
     count: number,
     out: Float32Array,
     strategy: AggregationStrategy = this._aggregationStrategy(),
+    stats: AggregationStats = this._createAggregationStats(strategy, count),
+    minimumRawMix: number = this._continuousMinimumRawMix(),
   ): number {
     if (strategy === "raw") {
       out.set(data.subarray(0, count * 3))
 
       return count
     }
-    const aggregate =
-      strategy === "continuous" ? aggregatePointsContinuous : aggregatePoints
-
-    return aggregate(
+    if (strategy === "continuous") {
+      return aggregatePointsContinuous(
+        data,
+        count,
+        this._options.aggregationCellSize,
+        out,
+        this._scratch,
+        this._aggregationBounds,
+        stats,
+        minimumRawMix,
+      )
+    }
+    const outCount = aggregatePoints(
       data,
       count,
       this._options.aggregationCellSize,
@@ -1443,6 +1538,10 @@ export class HeatmapLayer extends Container {
       this._scratch,
       this._aggregationBounds,
     )
+
+    stats.compressionRatio = count > 0 ? outCount / count : 0
+
+    return outCount
   }
 
   private _aggregationStrategy(): AggregationStrategy {
@@ -1451,6 +1550,37 @@ export class HeatmapLayer extends Container {
     return this._store.count <= RADIUS_FOLLOWING_RAW_POINT_LIMIT
       ? "raw"
       : "continuous"
+  }
+
+  private _continuousMinimumRawMix(): number {
+    const progress = Math.min(
+      1,
+      Math.max(
+        0,
+        (this._store.count - RADIUS_FOLLOWING_RAW_POINT_LIMIT) /
+          (RADIUS_FOLLOWING_CONTINUOUS_POINT_LIMIT -
+            RADIUS_FOLLOWING_RAW_POINT_LIMIT),
+      ),
+    )
+    const eased = progress * progress * (3 - 2 * progress)
+
+    return 1 - eased
+  }
+
+  private _createAggregationStats(
+    strategy: AggregationStrategy,
+    inputCount: number,
+  ): AggregationStats {
+    return {
+      effectiveStrategy: strategy === "raw" ? "raw" : "centroid",
+      path: strategy === "raw" ? "raw" : "centroid",
+      inputCount,
+      activeCount: inputCount,
+      gridNodeCount: 0,
+      compressionRatio: strategy === "raw" ? 1 : 0,
+      rawMix: strategy === "raw" ? 1 : 0,
+      gridMix: strategy === "raw" ? 0 : 1,
+    }
   }
 
   private _releaseSyncResult(result: Float32Array): void {
@@ -1514,6 +1644,9 @@ export class HeatmapLayer extends Container {
         // next full-splat trigger re-aggregates the whole store instead.
         this._pendingSplats.push(result)
         this._appendsSinceSync = true
+        this._continuousResultIsRaw = false
+        this._aggregationAppendBatches++
+        this._aggregationTailPoints += Math.max(0, result.end - result.start)
         this._clearAutoMaxSamples()
 
         // With decay the field is transient: freeze the domain to avoid
@@ -1544,6 +1677,12 @@ export class HeatmapLayer extends Container {
       this._masterSplatBuffersStale = false
       this._resplatAggregationMasterWhilePending = false
       this._appendsSinceSync = false
+      this._continuousResultIsRaw =
+        result.strategy === "continuous" &&
+        result.stats.effectiveStrategy === "raw"
+      this._aggregationAppendBatches = 0
+      this._aggregationTailPoints = 0
+      this._lastFullAggregationAt = performance.now()
       if (result.end >= this._aggregationDesiredEnd) {
         this._aggregationRebaseDueAt = 0
       }
@@ -1635,7 +1774,11 @@ export class HeatmapLayer extends Container {
     data: Float32Array
     count: number
   } | null {
-    if (!this._options.aggregation) {
+    if (
+      !this._options.aggregation ||
+      this._aggregationStrategy() === "raw" ||
+      this._continuousResultIsRaw
+    ) {
       return {
         data: this._store.data,
         count: this._store.count,

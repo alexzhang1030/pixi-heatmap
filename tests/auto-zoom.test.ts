@@ -560,7 +560,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     const source = layer as unknown as { _autoMaxSourceCount: number }
 
-    expect(source._autoMaxSourceCount).toBe(4)
+    expect(source._autoMaxSourceCount).toBe(16_404)
 
     for (const [time, zoom] of [
       [1_010, 1.1],
@@ -576,7 +576,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     now.mockReturnValue(1_059)
     layer.update(stubRenderer)
 
-    expect(source._autoMaxSourceCount).toBe(6)
+    expect(source._autoMaxSourceCount).toBe(16_406)
 
     layer.destroy()
     now.mockRestore()
@@ -610,14 +610,14 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
       _autoMaxSourceCount: number
     }
 
-    expect(state._autoMaxSourceCount).toBe(40)
+    expect(state._autoMaxSourceCount).toBe(0)
 
     now.mockReturnValue(1_010)
     layer.setZoom(1.2)
     layer.update(stubRenderer)
 
     expect(state._aggregationZoomPending).toBe(false)
-    expect(state._autoMaxSourceCount).toBe(40)
+    expect(state._autoMaxSourceCount).toBe(0)
 
     layer.destroy()
     now.mockRestore()
