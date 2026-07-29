@@ -20,7 +20,7 @@ Pixi bind groups subscribe to every bound texture source and sampler. Destroying
 
 ## Instance chunks balance driver safety, draw calls, and memory
 
-`maxVertexBufferArrayStride` limits attribute `offset`, so byte offsets into one master buffer fail pipeline creation on WebGPU once they exceed 2048. Each chunk owns a vertex buffer with attribute offsets 0/8. Desktop capacity grows geometrically to 524,288 instances per chunk; the 500k headline workload therefore uses one accumulation draw. iOS stays at 512 because affected WebKit drivers drop larger instanced draws. A fourfold count reduction shrinks the active buffer, and excess chunks retire with one spare at most (`src/intensity/IntensityPass.ts`).
+`maxVertexBufferArrayStride` limits attribute `offset`, so byte offsets into one master buffer fail pipeline creation on WebGPU once they exceed 2048. Each chunk owns a vertex buffer with attribute offsets 0/8. Desktop capacity grows geometrically to 1,048,576 instances per chunk, keeping one million direct splats in one accumulation draw. On the M1 Pro browser probe, this change reduced the 1.25M mixed zoom/pan dropped-frame ratio from 10.06–11.73% to 6.15–6.70% on WebGL and from 8.94–18.99% to 7.26–9.50% on WebGPU across three runs. iOS stays at 512 because affected WebKit drivers drop larger instanced draws. A fourfold count reduction shrinks the active buffer, and excess chunks retire with one spare at most (`src/intensity/IntensityPass.ts`).
 
 ## Nitro's archiver chain needs the patched brace expansion
 

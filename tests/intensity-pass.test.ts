@@ -58,18 +58,18 @@ describe("IntensityPass buffer sizing", () => {
     pass.destroy()
   })
 
-  it("keeps the 500k headline workload in one desktop draw", () => {
+  it("keeps one million desktop splats in one draw", () => {
     const pass = new IntensityPass(INSTANCE_CHUNK_SIZE)
-    const points = new Float32Array(500_000 * 3)
+    const points = new Float32Array(1_000_000 * 3)
 
-    pass.write(points, 500_000, 0, 499_999)
+    pass.write(points, 1_000_000, 0, 999_999)
 
     const chunks = Reflect.get(pass, "_chunks") as Array<{
       mesh: { geometry: { instanceCount: number } }
     }>
 
     expect(chunks).toHaveLength(1)
-    expect(chunks[0]!.mesh.geometry.instanceCount).toBe(500_000)
+    expect(chunks[0]!.mesh.geometry.instanceCount).toBe(1_000_000)
     pass.destroy()
   })
 

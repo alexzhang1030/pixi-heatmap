@@ -7,7 +7,7 @@ data layer (optionally in a Worker)     GPU layer (main thread, Pixi v8)
 ┌──────────────────┐                  ┌────────────────────────────────────┐
 │ PointStore /      │  dirty ranges  │ IntensityPass                       │
 │ PersistentGrid    │────────────────▶│  instanced quads                    │
-│ retained source or│  immutable      │  524,288/draw desktop, 512 iOS     │
+│ retained source or│  immutable      │  1,048,576/draw desktop, 512 iOS   │
 │ fixed CIC field   │  worker jobs    │  compact quadratic kernel in FS,    │
 │ GridAggregator    │────────────────▶│  blendMode 'add'                    │
 │  bounded dense or │                 │                                    │
@@ -27,7 +27,7 @@ Boundary rationale:
 - **Data/GPU split at the buffer boundary** — the only thing crossing is typed-array ranges. That is what makes the Worker optional rather than architectural: the same pure aggregation module runs on either side.
 - **GL stays on the main thread; Workers only prepare data** — Safari's worker-WebGL support is unreliable (2D-only OffscreenCanvas in 16.4), and Pixi's WebWorkerAdapter can't save us there.
 - **Two GPU draws for a 150k-point desktop replacement** — one large instanced splat into a half-float RT, then one direct LUT mesh. The direct display mesh samples the accumulation RT in layer-local UVs and removes Pixi's filter input-capture draw. Constructed, cleared, and exhausted layers keep the display mesh non-renderable, so an empty frame adds zero draws.
-- **Instance capacity follows the dataset** — desktop buffers grow from 512 to 524,288 instances per draw, reducing the 500k headline workload to one splat draw. iOS uses a 512-instance ceiling for the historical WebKit instancing limit. A fourfold size reduction triggers a geometric shrink.
+- **Instance capacity follows the dataset** — desktop buffers grow from 512 to 1,048,576 instances per draw, keeping one million direct splats in one accumulation draw. iOS uses a 512-instance ceiling for the historical WebKit instancing limit. A fourfold size reduction triggers a geometric shrink.
 - **Aggregation chooses a bounded dense grid or exact hash fallback** — in-bounds pixel worlds use generation-stamped typed arrays; unbounded or out-of-range coordinates use the exact spatial hash. Both paths preserve insertion order and float results.
 - **Typed batches are a first-class boundary** — `setRaw(Float32Array, count?)` replaces the interleaved source and `addPoints(Float32Array, count?)` appends it in bulk. Object projection stays available through `setPoints` and the object-array `addPoints` overload.
 - **PointStore owns the public numeric contract** — coordinates and values must remain finite after Float32 encoding, values are non-negative, and the total positive weight must fit Float32. Zero-weight records are discarded at ingestion, so strategy selection and worker coverage operate on the active density source. Replacement validation finishes before store mutation, so rejected input preserves the current field.

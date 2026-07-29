@@ -17,7 +17,7 @@ npm i pixi-heatmap pixi.js
 - **Fill-rate frugal.** A compact quadratic kernel discards fragments outside its circular support. Adaptive-resolution accumulation scales from 1.0× to 0.25× with bilinear upscale, driven by a frame-time EMA feedback loop with hysteresis.
 - **CPU-frugal.** Reused typed-array stores, scratch tables, and capped transferable worker buffers keep bulk data allocation-light; staging-only append uploads and grid aggregation cut upload volume and dense instance counts.
 - **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. The balanced path uses `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float`, core in WebGPU) with an `rgba8unorm` fallback. High precision uses `rgba32float` when WebGL exposes float blending and linear float filtering or the WebGPU device enables `float32-blendable` and `float32-filterable`.
-- **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 524,288 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
+- **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 1,048,576 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
 
 ## Quick start
 

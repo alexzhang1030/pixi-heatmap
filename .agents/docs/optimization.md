@@ -66,6 +66,27 @@ Configured `minZoom` and `maxZoom` also define the complete auto-normalization r
 - The library build grows from 118.93 kB to 125.44 kB raw and from 27.84 kB to 29.21 kB gzip. The complete coordinator and tone mapping add 6.51 kB raw and 1.37 kB gzip.
 - The rapid-zoom readback regression reports p95 frame time at `32.9 ms`, inside its prior `19.7–34.4 ms` run-to-run spread; this script includes pixel readback and serves as a relative guard.
 
+## Direct interaction capacity
+
+`scripts/profile-interactive-capacity.mjs` measures actual value-1 source records through the direct rendering path. Source point count, render point count, and GPU splat count must match. Its mixed camera trace continuously pans while traversing `0.6×` through `6×`; every zoom frame rebuilds the screen-stable kernel field.
+
+On an Apple M1 Pro with a 120 Hz display, the original 524,288-instance chunk measured the following 240-frame mixed traces:
+
+| Points | Backend | Frame p95 | Dropped frames |
+| ---: | --- | ---: | ---: |
+| 1M | WebGL | 9.1 ms | 0% |
+| 1M | WebGPU | 9.1 ms | 0% |
+| 1.25M | WebGL | 16.7 ms | 10.06–11.73% |
+| 1.25M | WebGPU | 16.6–16.7 ms | 8.94–18.99% |
+| 2M | WebGL | 18.2 ms | 62.76% |
+| 2M | WebGPU | 17.3 ms | 65.27% |
+| 4M | WebGL | 41.3 ms | 97.49% |
+| 4M | WebGPU | 40.5 ms | 97.91% |
+
+The same 4M field measured zero dropped frames and 9.2–9.3 ms p95 under pan-only motion on both backends. Camera translation reuses the accumulated texture; zoom changes the local kernel radius and re-splats every source point.
+
+Raising the desktop chunk ceiling to 1,048,576 reduced draw count at the first capacity cliff. Three repeated 1.25M traces measured 6.15–6.70% dropped frames on WebGL and 7.26–9.50% on WebGPU. At 1.5M, the ratios improved from 29.61% to 24.02% on WebGL and from 27.93% to 18.99% on WebGPU. One million points remains the measured native-120 Hz mixed-interaction envelope for this device.
+
 ## Boundaries
 
 - Always: keep decisions deterministic from public options, active point count, instance chunk size, transform activity, and frame-time samples.
