@@ -80,6 +80,10 @@ Two points in one cell form one centroid in a full aggregation and two splats wh
 
 Pixi `Buffer.update(size)` uploads from byte zero because this path has no destination offset. Updating a 500k-point master chunk for one tail point therefore uploads the complete prefix. Stable direct append frames now stage the dirty tail only and mark master instance buffers stale. Radius, resize, normalization, and replacement rebuilds synchronize the complete master buffer once from `PointStore`; `tests/lifecycle.test.ts` pins this transition.
 
+## Replacing `Buffer.data` costs more than copying into stable storage
+
+Binding each master chunk directly to the current `PointStore` view removes one JavaScript `Float32Array.set()`, while assigning `Buffer.data` also invalidates Pixi's buffer resource state. A 1M dynamic mixed-interaction probe raised WebGPU layer-update median from 4.7 ms to 8.7 ms and frame p95 from 17.3 ms to 25.1 ms. Restoring the long-lived vertex arrays returned two repeated runs to 4.7–4.8 ms update and 17.2–17.4 ms frame p95. Keep master `Buffer.data` identity stable across replacement frames.
+
 ## Colorization exposes summed density
 
 The earlier mean mode divided `R = k² × value` by `G = value`, producing `1` at the center of every isolated point and adding denominator weight across the square quad. The public mode now exposes summed density exclusively. R carries `Σ(k² × value)`, G carries diagnostic raw weight inside the circular fragment support, and colorization reads R.

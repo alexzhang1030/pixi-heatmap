@@ -87,6 +87,19 @@ The same 4M field measured zero dropped frames and 9.2–9.3 ms p95 under pan-on
 
 Raising the desktop chunk ceiling to 1,048,576 reduced draw count at the first capacity cliff. Three repeated 1.25M traces measured 6.15–6.70% dropped frames on WebGL and 7.26–9.50% on WebGPU. At 1.5M, the ratios improved from 29.61% to 24.02% on WebGL and from 27.93% to 18.99% on WebGPU. One million points remains the measured native-120 Hz mixed-interaction envelope for this device.
 
+Dynamic mode mutates every source coordinate, calls `setRaw()`, and performs the same mixed camera trace on every frame. The all-positive typed replacement fast path now validates once, uses native `Float32Array.set()` for the complete copy, and fills birth frames in bulk. Unit weights also skip redundant logarithms. The public validation and atomic replacement contract stays unchanged.
+
+| Dynamic points | Backend | Typed-copy path | Ingest median | Frame p95 | Dropped frames |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 500k | WebGL | optimized | 4.3 ms | 8.8 ms | 0.42% |
+| 500k | WebGPU | optimized | 4.4 ms | 8.5 ms | 0.84% |
+| 1M | WebGL | scalar copy | 9.4 ms | 17.4 ms | 51.46% |
+| 1M | WebGL | optimized, two runs | 8.5–8.6 ms | 16.8 ms | 37.66–39.75% |
+| 1M | WebGPU | scalar copy | 14.3 ms | 25.5 ms | 100% |
+| 1M | WebGPU | optimized, two runs | 8.6–8.8 ms | 17.2–17.4 ms | 86.61–90.38% |
+
+At 750k dynamic points, WebGL measured 5.44% dropped frames and WebGPU measured 42.26%. The measured native-120 Hz dynamic envelope is 500k on this device. WebGPU spends an additional 2.4 ms at 500k and 4.7–4.8 ms at 1M in `HeatmapLayer.update()` because Pixi submits the vertex upload through `queue.writeBuffer`; WebGL defers its upload into the draw.
+
 ## Boundaries
 
 - Always: keep decisions deterministic from public options, active point count, instance chunk size, transform activity, and frame-time samples.

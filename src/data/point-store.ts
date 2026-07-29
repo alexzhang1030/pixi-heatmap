@@ -188,26 +188,32 @@ export class PointStore {
       if (weight === 0) continue
       activeCount++
       totalWeight += weight
-      maxWeight = Math.max(maxWeight, weight)
-      minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
-      logWeightSum += Math.log(weight)
+      if (weight > maxWeight) maxWeight = weight
+      if (weight < minimumPositiveWeight) minimumPositiveWeight = weight
+      if (weight !== 1) logWeightSum += Math.log(weight)
     }
     assertTotalWeight(totalWeight)
 
     this._prepareReplacementCapacity(activeCount)
-    let writeIndex = 0
 
-    for (let readIndex = 0; readIndex < count; readIndex++) {
-      const sourceOffset = readIndex * FLOATS_PER_POINT
+    if (activeCount === count) {
+      this.data.set(source.subarray(0, count * FLOATS_PER_POINT))
+      this._bornFrames.fill(bornFrame, 0, count)
+    } else {
+      let writeIndex = 0
 
-      if (source[sourceOffset + 2] === 0) continue
-      const targetOffset = writeIndex * FLOATS_PER_POINT
+      for (let readIndex = 0; readIndex < count; readIndex++) {
+        const sourceOffset = readIndex * FLOATS_PER_POINT
 
-      this.data[targetOffset] = source[sourceOffset]!
-      this.data[targetOffset + 1] = source[sourceOffset + 1]!
-      this.data[targetOffset + 2] = source[sourceOffset + 2]!
-      this._bornFrames[writeIndex] = bornFrame
-      writeIndex++
+        if (source[sourceOffset + 2] === 0) continue
+        const targetOffset = writeIndex * FLOATS_PER_POINT
+
+        this.data[targetOffset] = source[sourceOffset]!
+        this.data[targetOffset + 1] = source[sourceOffset + 1]!
+        this.data[targetOffset + 2] = source[sourceOffset + 2]!
+        this._bornFrames[writeIndex] = bornFrame
+        writeIndex++
+      }
     }
     this.count = activeCount
     this._totalWeight = totalWeight
