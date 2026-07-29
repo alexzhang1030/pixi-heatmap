@@ -21,7 +21,7 @@ try {
     () =>
       [...document.querySelectorAll("span")].filter((element) =>
         element.textContent?.includes("ms update"),
-      ).length === 2,
+      ).length === 3,
     { timeout: 60_000 },
   )
 

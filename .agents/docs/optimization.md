@@ -68,37 +68,52 @@ Configured `minZoom` and `maxZoom` also define the complete auto-normalization r
 
 ## Direct interaction capacity
 
-`scripts/profile-interactive-capacity.mjs` measures actual value-1 source records through the direct rendering path. Source point count, render point count, and GPU splat count must match. Its mixed camera trace continuously pans while traversing `0.6×` through `6×`; every zoom frame rebuilds the screen-stable kernel field.
+`scripts/profile-interactive-capacity.mjs` measures actual value-1 source records through the direct rendering path. Source point count, render point count, and GPU splat count must match. The uniform-world fixture uses an 8 px kernel and continuously pans while traversing `0.6×` through `6×`; every zoom frame rebuilds the screen-stable kernel field.
 
-On an Apple M1 Pro with a 120 Hz display, the original 524,288-instance chunk measured the following 240-frame mixed traces:
+An early 4 px fixture reached a 0.67 accumulation-texel local radius at maximum zoom. Fragment coverage disappeared at that radius, producing an empty high-zoom field and understating GPU work. The 8 px fixture keeps a 1.33 texel minimum local radius and visibly populated frames across the complete trace. All capacity claims use this corrected fixture.
+
+On an Apple M1 Pro with a 120 Hz display, 240-frame static traces measured:
 
 | Points | Backend | Frame p95 | Dropped frames |
 | ---: | --- | ---: | ---: |
-| 1M | WebGL | 9.1 ms | 0% |
-| 1M | WebGPU | 9.1 ms | 0% |
-| 1.25M | WebGL | 16.7 ms | 10.06–11.73% |
-| 1.25M | WebGPU | 16.6–16.7 ms | 8.94–18.99% |
-| 2M | WebGL | 18.2 ms | 62.76% |
-| 2M | WebGPU | 17.3 ms | 65.27% |
-| 4M | WebGL | 41.3 ms | 97.49% |
-| 4M | WebGPU | 40.5 ms | 97.91% |
+| 500k | WebGL | 8.9 ms | 0% |
+| 550k | WebGL | 9.3 ms | 2.93% |
+| 1M | WebGL | 24.3 ms | 43.10% |
+| 2M | WebGL | 34.0 ms | 91.60% |
+| 4M | WebGL | 66.4 ms | 96.64% |
+| 300k | WebGPU | 9.3 ms | 0% |
+| 350k | WebGPU | 9.3 ms | 1.67% |
+| 1M | WebGPU | 24.0 ms | 55.23% |
+| 2M | WebGPU | 33.4 ms | 87.39% |
+| 4M | WebGPU | 63.9 ms | 97.48% |
 
-The same 4M field measured zero dropped frames and 9.2–9.3 ms p95 under pan-only motion on both backends. Camera translation reuses the accumulated texture; zoom changes the local kernel radius and re-splats every source point.
+The pass criterion is p95 within 1.5 native display intervals and at most 1% dropped frames. Static native-120 Hz capacity is 500k on WebGL and 300k on WebGPU for this fixture. Main-thread work stays below 0.6 ms p95 at 2M, locating the static cliff in GPU accumulation work. Camera translation reuses the accumulated texture; zoom changes the local kernel radius and re-splats every source point.
 
-Raising the desktop chunk ceiling to 1,048,576 reduced draw count at the first capacity cliff. Three repeated 1.25M traces measured 6.15–6.70% dropped frames on WebGL and 7.26–9.50% on WebGPU. At 1.5M, the ratios improved from 29.61% to 24.02% on WebGL and from 27.93% to 18.99% on WebGPU. One million points remains the measured native-120 Hz mixed-interaction envelope for this device.
+Dynamic mode mutates every source coordinate, calls `setRaw()`, and performs the same mixed camera trace on every frame. The all-positive typed replacement fast path validates once, uses native `Float32Array.set()` for the complete copy, fills birth frames in bulk, and skips unit-weight logarithms.
 
-Dynamic mode mutates every source coordinate, calls `setRaw()`, and performs the same mixed camera trace on every frame. The all-positive typed replacement fast path now validates once, uses native `Float32Array.set()` for the complete copy, and fills birth frames in bulk. Unit weights also skip redundant logarithms. The public validation and atomic replacement contract stays unchanged.
+| Dynamic points | Backend | Ingest median | Frame p95 | Dropped frames |
+| ---: | --- | ---: | ---: | ---: |
+| 300k | WebGL | 2.7 ms | 9.1 ms | 0.84% |
+| 400k | WebGL | 3.6 ms | 9.3 ms | 3.77% |
+| 500k | WebGL | 4.4 ms | 16.0 ms | 6.69% |
+| 300k | WebGPU | 2.6 ms | 9.1 ms | 0% |
+| 400k | WebGPU | 3.6 ms | 9.1 ms | 2.51% |
+| 500k | WebGPU | 4.4 ms | 16.8 ms | 20.08% |
 
-| Dynamic points | Backend | Typed-copy path | Ingest median | Frame p95 | Dropped frames |
-| ---: | --- | --- | ---: | ---: | ---: |
-| 500k | WebGL | optimized | 4.3 ms | 8.8 ms | 0.42% |
-| 500k | WebGPU | optimized | 4.4 ms | 8.5 ms | 0.84% |
-| 1M | WebGL | scalar copy | 9.4 ms | 17.4 ms | 51.46% |
-| 1M | WebGL | optimized, two runs | 8.5–8.6 ms | 16.8 ms | 37.66–39.75% |
-| 1M | WebGPU | scalar copy | 14.3 ms | 25.5 ms | 100% |
-| 1M | WebGPU | optimized, two runs | 8.6–8.8 ms | 17.2–17.4 ms | 86.61–90.38% |
+The measured native-120 Hz dynamic envelope is 300k on both backends. Pixi submits WebGPU vertex uploads through `queue.writeBuffer` inside `HeatmapLayer.update()`; WebGL defers its upload into the draw.
 
-At 750k dynamic points, WebGL measured 5.44% dropped frames and WebGPU measured 42.26%. The measured native-120 Hz dynamic envelope is 500k on this device. WebGPU spends an additional 2.4 ms at 500k and 4.7–4.8 ms at 1M in `HeatmapLayer.update()` because Pixi submits the vertex upload through `queue.writeBuffer`; WebGL defers its upload into the draw.
+## Actual-record aggregate interaction capacity
+
+`scripts/profile-aggregate-interaction.mjs` feeds every generated value-1 record through the public `addPoints()` API in reusable one-million-record batches. The source combines 75% uniform coverage with 25% clustered hotspots, occupying all 69,504 nodes while retaining a readable density range. The fixture uses `pointStorage: "aggregate"` with a 2 px Cloud-in-Cell grid, then performs the same 8 px, `0.6×`–`6×` mixed camera trace. `pointCount`, `totalWeight`, and processed loop iterations must equal the requested record count.
+
+| Actual records | Backend | Preparation | End-to-end rate | GPU nodes | Frame p95 | Dropped frames |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 100M | WebGL | 2.07 s | 48.21M/s | 69,504 | 9.3 ms | 0% |
+| 100M | WebGPU | 2.40 s | 41.71M/s | 69,504 | 8.9 ms | 0% |
+| 1B | WebGL | 20.54 s | 48.70M/s | 69,504 | 8.9 ms | 0% |
+| 1B | WebGPU | 23.32 s | 42.89M/s | 69,504 | 9.1 ms | 0% |
+
+The reusable input batch occupies 11.44 MiB and the aggregate store occupies 3.84 MiB. Post-build camera cost follows the retained 69,504-node field, so the completed 100M and 1B datasets share the same interaction envelope. The live docs runner yields between 500,000-record batches and exposes 1M, 100M, and 1B targets with measured progress and ETA.
 
 ## Boundaries
 
@@ -114,11 +129,9 @@ At 750k dynamic points, WebGL measured 5.44% dropped frames and WebGPU measured 
 4. Existing manual-mode tests preserve their behavior.
 5. A dominant hotspot keeps at least 90% of the synthetic weak points visible on both GPU backends.
 
-## Extreme co-visible field
+## Persistent aggregate storage profile
 
-`pointStorage: "aggregate"` serves fields whose logical contribution count exceeds practical source and instance storage. Every input record enters a fixed Cloud-in-Cell grid. A record with weight `k` has the same summed-density effect as `k` coincident unit points, so weighted representatives preserve the selected 1M–100B contribution total in one simultaneous field. The grid retains work proportional to fixed layer bounds and cell size.
-
-The docs fixture uses 720×380 bounds, cell size 2, 250,000 representatives per batch, and a sixteen-batch preparation ceiling. The 100B Static field processes 4M representatives, carries total weight 100B, retains 20,838 splat nodes, and holds 3.84 MiB of persistent CPU data and scratch. Dynamic mode replaces one 100B-weight field from 250,000 moving representatives each frame.
+`pointStorage: "aggregate"` serves bounded append fields that value density preservation over source-coordinate retention. Every supplied input record enters a fixed Cloud-in-Cell grid. Retained work depends on layer bounds and cell size. Weighted records remain part of the public heatmap semantics, while capacity claims use the actual number of records processed.
 
 ### CPU ingestion optimization
 
@@ -148,12 +161,12 @@ Cell size 8 measured 23.97 ms at the same input size. Its modest CPU gain accomp
 
 Pixi's WebGPU buffer system calls `queue.writeBuffer` during `Buffer.update`, so the retained million-record replacement submits a 12 MB upload inside `HeatmapLayer.update()`. WebGL uploads during the later draw. Persistent storage submits retained nodes and reduces the measured WebGPU update phase from 4.80 ms to 1.20 ms. The explicit `onSubmittedWorkDone()` waits also include WebGPU queue scheduling and display pacing; ticker performance is measured separately. The seven-sample aggregate WebGPU total spans 29.50–40.70 ms while its input and update medians stay at 18.50 ms and 1.20 ms.
 
-Two consecutive user-facing 100B Dynamic regressions report 117–120 FPS with 3.77–3.82 ms update on WebGL and 115–120 FPS with 4.32–4.34 ms update on WebGPU in this environment. Static 100B settles to an unchanged canvas on both backends and prepares at 25.82–27.06M representatives/s. `scripts/check-flow-stress.mjs` also pins contribution weight, representative count, retained nodes, aggregate bytes, field population, motion, responsive controls, and the actual selected backend.
+The persistent-grid profiles remain ingestion and storage evidence. Direct capacity uses `scripts/profile-interactive-capacity.mjs`, actual value-1 records, exact source/splat equality, and native-refresh frame measurements. Aggregate-scale capacity uses `scripts/profile-aggregate-interaction.mjs`, actual unit-record loops, exact processed/source/weight equality, bounded retained nodes, and the same camera trace.
 
 ### Review gates
 
-- Keep all target labels tied to simultaneous `totalWeight`.
-- Show representative and retained-node counts beside logical contributions.
+- Keep capacity target labels tied to actual records processed by the public API.
+- Require direct benchmark source count and render splat count to equal the target.
 - Keep persistent storage memory bounded by dimensions and cell size.
-- Run Static and Dynamic 100B browser regressions on WebGL and WebGPU after changes to input, buffers, accumulation, or docs benchmark code.
-- Re-run both profiler scripts and record measured deltas before retaining another performance optimization.
+- Run Static and Dynamic browser contracts on WebGL and WebGPU after changes to input, buffers, accumulation, camera tracking, or benchmark code.
+- Re-run the interactive-capacity and persistent-grid profilers and record measured deltas before retaining another performance optimization.

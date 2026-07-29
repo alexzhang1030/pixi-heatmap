@@ -6,16 +6,28 @@ const backend = process.argv[2] ?? "webgl"
 const pointCount = Number.parseInt(process.argv[3] ?? "1000000", 10)
 const motion = process.argv[4] ?? "mixed"
 const measuredFrames = Number.parseInt(process.argv[5] ?? "240", 10)
-const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#stress"
+const dataMode = process.argv[6] ?? "static"
+const precision = process.argv[7] ?? "balanced"
+const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#capacity"
 
 if (backend !== "webgl" && backend !== "webgpu") {
   throw new Error(`unsupported backend: ${backend}`)
 }
-if (!Number.isSafeInteger(pointCount) || pointCount < 1 || pointCount > 16_000_000) {
+if (
+  !Number.isSafeInteger(pointCount) ||
+  pointCount < 1 ||
+  pointCount > 16_000_000
+) {
   throw new Error(`points must be between 1 and 16,000,000: ${pointCount}`)
 }
 if (!["pan", "zoom", "mixed"].includes(motion)) {
   throw new Error(`unsupported motion: ${motion}`)
+}
+if (!["static", "dynamic"].includes(dataMode)) {
+  throw new Error(`unsupported data mode: ${dataMode}`)
+}
+if (!["balanced", "high"].includes(precision)) {
+  throw new Error(`unsupported precision: ${precision}`)
 }
 if (!Number.isSafeInteger(measuredFrames) || measuredFrames < 30) {
   throw new Error(`measured frames must be an integer of at least 30`)
@@ -69,15 +81,15 @@ try {
   })
   await page.evaluate(() =>
     document
-      .querySelector("#stress")
+      .querySelector("#capacity")
       ?.scrollIntoView({ block: "center", behavior: "instant" }),
   )
-  await page.waitForFunction(() => globalThis.__stress?.heatmap)
+  await page.waitForFunction(() => globalThis.__capacity?.heatmap)
 
   if (backend === "webgpu") {
     await page.evaluate(() => {
       const button = [
-        ...document.querySelectorAll('[data-testid="stress-backend"] button'),
+        ...document.querySelectorAll('[data-testid="capacity-backend"] button'),
       ].find(
         (candidate) => candidate.textContent?.trim().toLowerCase() === "webgpu",
       )
@@ -87,17 +99,35 @@ try {
     })
     await page.waitForFunction(
       () =>
-        globalThis.__stress?.requestedBackend === "webgpu" &&
-        globalThis.__stress?.backend === "webgpu",
+        globalThis.__capacity?.requestedBackend === "webgpu" &&
+        globalThis.__capacity?.backend === "webgpu",
       { timeout: 60_000 },
     )
   }
+  await page.waitForFunction(
+    () => {
+      const hook = globalThis.__capacity
+
+      return (
+        hook?.sourcePoints === hook?.target &&
+        hook?.gpuSplats === hook?.target &&
+        hook?.stats.status !== "preparing"
+      )
+    },
+    { timeout: 60_000 },
+  )
 
   const report = await page.evaluate(
-    async ({ count, frameCount, motionPath }) => {
+    async ({
+      count,
+      frameCount,
+      motionPath,
+      sourceMode,
+      accumulationPrecision,
+    }) => {
       const WORLD_WIDTH = 720
       const WORLD_HEIGHT = 380
-      const hook = globalThis.__stress
+      const hook = globalThis.__capacity
       const { app } = hook
       const renderer = app.renderer
 
@@ -122,6 +152,7 @@ try {
         app.screen.width / WORLD_WIDTH,
         app.screen.height / WORLD_HEIGHT,
       )
+      const baseMaxIntensity = Math.max(64, count / 3_000)
 
       scene.pivot.set(WORLD_WIDTH / 2, WORLD_HEIGHT / 2)
       scene.position.set(app.screen.width / 2, app.screen.height / 2)
@@ -131,14 +162,14 @@ try {
       const heatmap = new hook.heatmap.constructor({
         width: WORLD_WIDTH,
         height: WORLD_HEIGHT,
-        radius: 4,
+        radius: 8,
         minZoom: baseScale * 0.6,
         maxZoom: baseScale * 6,
         aggregation: false,
         worker: false,
-        maxIntensity: Math.max(64, count / 2_000),
+        maxIntensity: baseMaxIntensity,
         toneMapping: "adaptive",
-        accumulationPrecision: "high",
+        accumulationPrecision,
         resolution: 1,
       })
       const ingestionStartedAt = performance.now()
@@ -180,6 +211,8 @@ try {
       const updateTimes = []
       const renderTimes = []
       const workTimes = []
+      const generationTimes = []
+      const ingestionTimes = []
 
       previousTimestamp = undefined
       for (let frame = 0; frame < frameCount; frame++) {
@@ -197,8 +230,7 @@ try {
           motionPath === "pan"
             ? 1
             : Math.exp(
-                Math.log(0.6) +
-                  zoomProgress * (Math.log(6) - Math.log(0.6)),
+                Math.log(0.6) + zoomProgress * (Math.log(6) - Math.log(0.6)),
               )
         const panFactor = motionPath === "zoom" ? 0 : 1
 
@@ -207,6 +239,38 @@ try {
           app.screen.width / 2 + Math.sin(phase * 0.73) * 110 * panFactor,
           app.screen.height / 2 + Math.cos(phase * 0.51) * 60 * panFactor,
         )
+        heatmap.setMaxIntensity(
+          baseMaxIntensity / Math.max(scaleFactor * scaleFactor, 1e-4),
+        )
+
+        const frameWorkStartedAt = performance.now()
+        let generationMs = 0
+        let ingestionMs = 0
+
+        if (sourceMode === "dynamic") {
+          const generationStartedAt = performance.now()
+          const xStep = (frame & 1) === 0 ? 0.35 : -0.2
+          const yStep = (frame & 2) === 0 ? 0.18 : -0.12
+
+          for (let index = 0; index < count; index++) {
+            const offset = index * 3
+            let x = source[offset] + xStep
+            let y = source[offset + 1] + yStep
+
+            if (x >= WORLD_WIDTH) x -= WORLD_WIDTH
+            if (x < 0) x += WORLD_WIDTH
+            if (y >= WORLD_HEIGHT) y -= WORLD_HEIGHT
+            if (y < 0) y += WORLD_HEIGHT
+            source[offset] = x
+            source[offset + 1] = y
+          }
+          generationMs = performance.now() - generationStartedAt
+
+          const ingestionStartedAt = performance.now()
+
+          heatmap.setRaw(source, count)
+          ingestionMs = performance.now() - ingestionStartedAt
+        }
 
         const updateStartedAt = performance.now()
 
@@ -218,7 +282,9 @@ try {
 
         updateTimes.push(afterUpdate - updateStartedAt)
         renderTimes.push(afterRender - afterUpdate)
-        workTimes.push(afterRender - updateStartedAt)
+        workTimes.push(afterRender - frameWorkStartedAt)
+        generationTimes.push(generationMs)
+        ingestionTimes.push(ingestionMs)
       }
 
       if (renderer.type === 2) {
@@ -240,13 +306,21 @@ try {
         updateTimes,
         renderTimes,
         workTimes,
+        generationTimes,
+        ingestionTimes,
       }
 
       scene.destroy({ children: true })
 
       return result
     },
-    { count: pointCount, frameCount: measuredFrames, motionPath: motion },
+    {
+      count: pointCount,
+      frameCount: measuredFrames,
+      motionPath: motion,
+      sourceMode: dataMode,
+      accumulationPrecision: precision,
+    },
   )
 
   const baseline = summarize(report.baselineIntervals)
@@ -254,6 +328,8 @@ try {
   const update = summarize(report.updateTimes)
   const render = summarize(report.renderTimes)
   const work = summarize(report.workTimes)
+  const generation = summarize(report.generationTimes)
+  const ingestion = summarize(report.ingestionTimes)
   const dropThreshold = baseline.median * 1.5
   const droppedFrames = report.frameIntervals.filter(
     (value) => value > dropThreshold,
@@ -261,7 +337,12 @@ try {
   const droppedFrameRatio = droppedFrames / report.frameIntervals.length
   const output = {
     backend: report.backend,
+    dataMode,
+    precision,
     motion,
+    distribution: "uniform-world",
+    kernelRadiusPx: 8,
+    zoomRange: [0.6, 6],
     pointCount: report.pointCount,
     renderPointCount: report.renderPointCount,
     sourceMiB: report.sourceBytes / 1024 / 1024,
@@ -275,6 +356,8 @@ try {
     layerUpdateMs: update,
     renderSubmitMs: render,
     mainThreadWorkMs: work,
+    sourceMutationMs: generation,
+    ingestionPerFrameMs: ingestion,
     droppedFrames,
     droppedFrameRatio,
     nativeSmooth:
@@ -292,7 +375,9 @@ try {
     report.renderPointCount !== pointCount ||
     browserErrors.length > 0
   ) {
-    throw new Error(`interactive capacity contract failed: ${JSON.stringify(output)}`)
+    throw new Error(
+      `interactive capacity contract failed: ${JSON.stringify(output)}`,
+    )
   }
 } finally {
   await browser.close()

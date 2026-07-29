@@ -283,22 +283,36 @@ app.ticker.add(() => heatmap.update(app.renderer))`
         </div>
       </section>
 
-      <!-- streaming stress test -->
-      <section id="stress" class="scroll-mt-20 py-8">
-        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Extreme flow benchmark</h2>
+      <!-- interactive capacity benchmark -->
+      <section id="capacity" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Interactive capacity benchmark</h2>
         <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          Each target is the total weight of one co-visible 1M, 100M, 1B, or 100B field.
-          Static mode prepares it through bulk
+          The two probes separate direct source fidelity from bounded-memory density scale.
+        </p>
+        <h3 class="mt-6 text-base font-semibold text-neutral-900 dark:text-neutral-100">Direct retained points</h3>
+        <p class="mt-2 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Each selected point is one stored value-1 source record and one direct GPU splat.
+          Static mode prepares the complete field through bulk
           <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">addPoints()</code>
-          batches, then holds the completed field. Dynamic mode rebuilds a moving field every frame through
+          batches. Dynamic mode regenerates and replaces every source point each frame through
           <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">setRaw()</code>.
-          Weighted representatives encode repeated unit-point contributions, and a persistent Cloud-in-Cell grid
-          bounds retained CPU and GPU work. The card reports co-visible contributions, prepared representatives,
-          retained nodes, timing, throughput, and FPS separately.
+          Auto camera continuously sweeps zoom and pan; Manual camera accepts ⌘/Ctrl + scroll and middle-drag.
+          The benchmark reports source count, GPU splats, frame percentiles, dropped frames, and each CPU phase.
         </p>
         <div class="mt-4">
           <ClientOnly>
-            <FlowStressDemo />
+            <InteractiveCapacityDemo />
+          </ClientOnly>
+        </div>
+        <h3 class="mt-8 text-base font-semibold text-neutral-900 dark:text-neutral-100">Actual-record aggregate scale</h3>
+        <p class="mt-2 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          This probe feeds every value-1 record through
+          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">addPoints()</code>
+          and folds its contribution into a fixed 2px grid. Select 1M, 100M, or 1B; preparation progress and ETA describe the actual work completed. The retained field then runs the same continuous camera trace.
+        </p>
+        <div class="mt-4">
+          <ClientOnly>
+            <AggregateCapacityDemo />
           </ClientOnly>
         </div>
       </section>

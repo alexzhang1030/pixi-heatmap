@@ -6,7 +6,7 @@ const backend = process.argv[2] ?? "webgl"
 const samples = Number.parseInt(process.argv[3] ?? "8", 10)
 const points = Number.parseInt(process.argv[4] ?? "1000000", 10)
 const scenario = process.argv[5] ?? "replace"
-const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#stress"
+const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#capacity"
 
 if (backend !== "webgl" && backend !== "webgpu") {
   throw new Error(`unsupported backend: ${backend}`)
@@ -37,17 +37,17 @@ try {
   })
   await page.evaluate(() =>
     document
-      .querySelector("#stress")
+      .querySelector("#capacity")
       ?.scrollIntoView({ block: "center", behavior: "instant" }),
   )
-  await page.waitForFunction(() => globalThis.__stress?.heatmap, {
+  await page.waitForFunction(() => globalThis.__capacity?.heatmap, {
     timeout: 60_000,
   })
 
   if (backend === "webgpu") {
     await page.evaluate(() => {
       const buttons = [
-        ...document.querySelectorAll('[data-testid="stress-backend"] button'),
+        ...document.querySelectorAll('[data-testid="capacity-backend"] button'),
       ]
       const button = buttons.find(
         (candidate) => candidate.textContent?.trim().toLowerCase() === "webgpu",
@@ -57,14 +57,14 @@ try {
       button.click()
     })
     await page.waitForFunction(
-      () => globalThis.__stress?.backend === "webgpu",
+      () => globalThis.__capacity?.backend === "webgpu",
       { timeout: 60_000 },
     )
   }
 
   const report = await page.evaluate(
     async ({ sampleCount, pointCount, mode }) => {
-      const hook = globalThis.__stress
+      const hook = globalThis.__capacity
       const { app } = hook
       const renderer = app.renderer
       const source = new Float32Array(pointCount * 3)

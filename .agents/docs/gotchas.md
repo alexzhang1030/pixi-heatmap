@@ -30,7 +30,7 @@ Nuxt 4.5 currently reaches `brace-expansion@2.1.2` through `nitropack → archiv
 
 ## Browser probes use demo-specific hooks
 
-The docs page runs independent Pixi applications. `window.__hm` owns the Interaction map and exposes its current Manual or pixi-viewport camera; `window.__stress` owns the Extreme flow benchmark. Browser checks scope controls and stats to the matching section, then wait for the hook's renderer and driver to confirm initialization. Dynamic-range verification creates its probe layer inside the Interaction renderer, and pixel readback waits for a populated RT.
+The docs page runs independent Pixi applications. `window.__hm` owns the Interaction map and exposes its current Manual or pixi-viewport camera; `window.__capacity` owns the direct capacity probe; `window.__aggregateCapacity` owns the aggregate-scale probe. Browser checks scope controls and stats to the matching section, then wait for the hook's renderer and driver to confirm initialization. Dynamic-range verification creates its probe layer inside the Interaction renderer, and pixel readback waits for a populated RT.
 
 ## Pixi's WebGPU declarations overlap TypeScript 6 and 7
 
@@ -164,19 +164,21 @@ Eight-bit accumulation quantizes after each blend. A mathematical auto max of `1
 
 Retained `setPoints` and `setRaw` replacements bump source identity and aggregation generation. Synchronous per-frame aggregation uses `worker: false`, because a Worker result lands after the next replacement owns a new identity. Append streams use `addPoint` or `addPoints` and retain source identity.
 
-`pointStorage: "aggregate"` folds each typed batch into a fixed Cloud-in-Cell grid on the calling thread. Static extreme fields append representative batches through `addPoints`; moving fields replace the grid through `setRaw`. The storage fixes width, height, and cell size for its lifetime, ignores out-of-bounds contributions, and requires a new layer for different dimensions.
+`pointStorage: "aggregate"` folds each typed batch into a fixed Cloud-in-Cell grid on the calling thread. Bounded append fields use `addPoints`; moving fields replace the grid through `setRaw`. The storage fixes width, height, and cell size for its lifetime, ignores out-of-bounds contributions, and requires a new layer for different dimensions.
 
-## Stress counters must expose the active renderer workload
+## Capacity counters must describe executed records
 
-Raw interleaved storage for 100B points occupies about 1.2 TB. The Extreme flow benchmark represents repeated unit points with weighted coordinates and folds them into one persistent field. Its target is the simultaneous total contribution weight; its representative count is the number of records processed by the public API; its retained-node count is the current GPU splat workload. Static mode reaches the target through up to 4M prepared representatives and then holds one stable field. Dynamic mode rebuilds the target field from 250,000 moving representatives every frame. Browser verification pins all three quantities, aggregate memory below 8 MiB for the fixture, a stable Static canvas, a changing Dynamic canvas, and a populated presentation surface on WebGL and WebGPU.
+The direct Interactive capacity probe gives every record value 1 and disables aggregation, so source count, total weight, and render splat count equal the selected target. Static mode appends actual records in 250,000-point batches. Dynamic mode mutates and replaces the complete selected source every frame.
+
+The aggregate-scale probe also gives every record value 1 and invokes `addPoints()` for every generated record. Its processed record count, `pointCount`, and `totalWeight` equal the selected 1M, 100M, or 1B target; `renderPointCount` reports the fixed-grid nodes that preserve those contributions. Reusing one input batch bounds preparation memory and still performs every public-API record iteration. Browser and CLI verification pin these count identities, populated camera motion, finite metrics, and the requested WebGL or WebGPU backend.
 
 ## WebGPU benchmark startup owns an explicit device and a populated first frame
 
-Pixi's scalar renderer preference can silently fall through to another backend, and a visibility observer stops a demo ticker before its first intersection callback. The docs request a high-performance WebGPU adapter/device with every supported float32 feature, pass an exact one-entry renderer preference, and expose the renderer that actually initialized. The flow benchmark ingests its first representative batch, calls `app.render()`, and then binds visibility throttling. Initialization failures surface their reason and recover through a visible WebGL renderer; a later `device.lost` event selects WebGL and rebuilds the benchmark. `scripts/check-flow-stress.mjs` screenshots the user-visible canvas before invoking Pixi extraction and directly detects a blank presentation surface.
+Pixi's scalar renderer preference can silently fall through to another backend, and a visibility observer stops a demo ticker before its first intersection callback. The docs request a high-performance WebGPU adapter/device with every supported float32 feature, pass an exact one-entry renderer preference, and expose the renderer that actually initialized. The capacity benchmark prepares its first complete field before measurement and then binds visibility throttling. Initialization failures surface their reason and recover through a visible WebGL renderer; a later `device.lost` event selects WebGL and rebuilds the benchmark. `scripts/check-interactive-capacity.mjs` screenshots the user-visible canvas and directly detects an empty presentation surface.
 
 ## Update-time metrics keep two decimal places
 
-Interaction and Extreme flow render update time with `toFixed(2)`, including the zero state as `0.00 ms update`. The fixed precision keeps the metric width stable when an idle frame moves between zero and a measured fractional value. `scripts/check-update-metric-format.mjs` verifies both browser-visible labels.
+Interaction, direct capacity, and aggregate capacity render update time with `toFixed(2)`, including the zero state as `0.00 ms update`. The fixed precision keeps the metric width stable when an idle frame moves between zero and a measured fractional value. `scripts/check-update-metric-format.mjs` verifies all three browser-visible labels.
 
 ## Manual view anchors live in parent coordinates
 

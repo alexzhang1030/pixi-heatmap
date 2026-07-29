@@ -37,7 +37,8 @@ All notable changes to this project are documented here.
 - Full aggregation workers now return the selected radius calibration set, removing the corresponding estimator scans from frame-boundary result application.
 - Zoom replacement workers now calibrate only the current radius, reducing intermediate LOD latency during rapid viewport gestures.
 - Aggregate ingestion validates and accumulates each batch in one source pass, reuses completed typed-array encoding checks, then merges occupied nodes into the persistent field. The million-record CPU median moves from about 63 ms to 17 ms in the persistent-grid benchmark fixture.
-- Persistent grid snapshots cap WebGPU buffer uploads to retained nodes; repeated 100B Dynamic docs runs measure 117–120 FPS / 3.77–3.82 ms update on WebGL and 115–120 FPS / 4.32–4.34 ms update on WebGPU on the reference M1 Pro.
+- Desktop instance chunks now hold 1,048,576 splats, keeping one million direct points in one accumulation draw.
+- Typed replacement uses a native bulk copy for all-positive Float32 batches and skips unit-weight logarithms. The corrected 8 px reference probe reaches 300k dynamic points at native 120 Hz on WebGL and WebGPU.
 
 ### Documentation
 
@@ -45,8 +46,10 @@ All notable changes to this project are documented here.
 - Both Interaction driver source blocks now enable Twoslash type hovers, with browser coverage for the active pixi-viewport block.
 - The Interaction example starts from the public default gradient and provides live color-stop editing, OKLCH-based random palettes, and one-click default restoration.
 - The Interaction heatmap and both camera drivers now share the complete `0.6×` through `80×` fit-scale range, with a one-way maximum-zoom settlement regression.
-- The Extreme flow benchmark now renders one co-visible field with selectable 1M, 100M, 1B, and 100B unit-point contribution totals. Static mode prepares through bulk append batches, Dynamic mode rebuilds a moving field every frame, and the UI separates logical contributions, processed representatives, retained nodes, memory, timing, throughput, and FPS.
-- WebGPU demos now request a high-performance adapter with all supported float32 features through one shared initializer; the flow benchmark exposes the actual renderer, paints a populated first frame before visibility throttling, and recovers through a visible WebGL fallback.
+- The Interactive capacity benchmark now uses actual value-1 source records and direct GPU splats. Static and Dynamic workloads share continuous auto zoom/pan, manual camera controls, backend selection, exact count checks, frame percentiles, dropped-frame ratio, and phase timings.
+- A second aggregate-scale probe feeds every value-1 record through `addPoints()`, exposes 1M, 100M, and 1B live targets, and reports preparation throughput, ETA, retained nodes, and post-build camera performance.
+- Repeatable CLI profilers cover up to 16M direct splats and 1B actual aggregate records.
+- WebGPU demos now request a high-performance adapter with all supported float32 features through one shared initializer; the capacity benchmark exposes the actual renderer, paints a populated first frame before visibility throttling, and recovers through a visible WebGL fallback.
 - Playground, Real-world data, and Earth examples and their dedicated assets and probes have been removed.
 
 ## [0.3.0] - 2026-07-28
