@@ -296,7 +296,7 @@ export class HeatmapLayer extends Container {
     this._sourceVersion++
     this._resetAggregationSync()
     this._fullSplatNeeded = true
-    if (points.length === 0) {
+    if (this._store.count === 0) {
       this._prepareEmptyField()
     } else {
       this._syncColorizeVisibility()
@@ -316,7 +316,7 @@ export class HeatmapLayer extends Container {
     this._sourceVersion++
     this._resetAggregationSync()
     this._fullSplatNeeded = true
-    if (count === 0) {
+    if (this._store.count === 0) {
       this._prepareEmptyField()
     } else {
       this._syncColorizeVisibility()
@@ -324,12 +324,14 @@ export class HeatmapLayer extends Container {
   }
 
   addPoint(point: HeatmapPoint): void {
+    const previousCount = this._store.count
     const bornFrame =
       this._options.decay > 0 && !this._fullSplatNeeded
         ? this._decayFrame + 1
         : this._decayFrame
 
     this._store.addPoint(point, bornFrame)
+    if (this._store.count === previousCount) return
     if (this._options.aggregation && this._options.decay === 0) {
       this._resplatAggregationMasterWhilePending = false
       this._aggregationDesiredEnd = this._store.count

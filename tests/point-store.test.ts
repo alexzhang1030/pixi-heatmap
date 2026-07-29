@@ -90,6 +90,49 @@ describe("PointStore", () => {
     expect(store.dirtyMax).toBe(1)
   })
 
+  it("drops zero-weight points from every ingestion path", () => {
+    const store = new PointStore(8)
+
+    store.setPoints([
+      { x: 1, y: 2, value: 0 },
+      { x: 3, y: 4, value: 5 },
+    ])
+
+    expect(store.count).toBe(1)
+    expect(Array.from(store.data.subarray(0, 3))).toEqual([3, 4, 5])
+
+    store.setRaw(new Float32Array([6, 7, 0, 8, 9, 10]), 2)
+
+    expect(store.count).toBe(1)
+    expect(Array.from(store.data.subarray(0, 3))).toEqual([8, 9, 10])
+
+    store.clearDirty()
+    store.addPoint({ x: 11, y: 12, value: 0 })
+
+    expect(store.count).toBe(1)
+    expect(store.dirty).toBe(false)
+  })
+
+  it("keeps the active count stable when zero weight crosses 16,384 records", () => {
+    const activeCount = 16_384
+    const raw = new Float32Array((activeCount + 1) * 3)
+
+    for (let index = 0; index < activeCount; index++) {
+      raw[index * 3] = index
+      raw[index * 3 + 1] = index % 128
+      raw[index * 3 + 2] = 1
+    }
+    raw[activeCount * 3] = 10
+    raw[activeCount * 3 + 1] = 20
+    raw[activeCount * 3 + 2] = 0
+
+    const store = new PointStore()
+
+    store.setRaw(raw, activeCount + 1)
+
+    expect(store.count).toBe(activeCount)
+  })
+
   it("validates the typed point count", () => {
     const store = new PointStore(8)
     const raw = new Float32Array([1, 2, 3])
@@ -153,24 +196,12 @@ describe("PointStore", () => {
 
     expect(store.compactDecay(2, 0.5, 0.05)).toBe(1)
     expect(store.count).toBe(2)
-    expect(Array.from(store.data.subarray(0, 6))).toEqual([
-      1,
-      2,
-      0.25,
-      5,
-      6,
-      2,
-    ])
+    expect(Array.from(store.data.subarray(0, 6))).toEqual([1, 2, 0.25, 5, 6, 2])
 
     store.compactDecay(3, 0.5, 0)
 
     expect(Array.from(store.data.subarray(0, 6))).toEqual([
-      1,
-      2,
-      0.125,
-      5,
-      6,
-      1,
+      1, 2, 0.125, 5, 6, 1,
     ])
   })
 })

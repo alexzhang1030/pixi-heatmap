@@ -6,11 +6,23 @@ function assertCoordinate(name: "x" | "y", value: number): void {
   if (!Number.isFinite(value)) {
     throw new RangeError(`${name} must be a finite number`)
   }
+  if (!Number.isFinite(Math.fround(value))) {
+    throw new RangeError(`${name} must be representable as Float32`)
+  }
 }
 
 function assertValue(value: number): void {
   if (!Number.isFinite(value) || value < 0) {
     throw new RangeError("value must be a non-negative finite number")
+  }
+  if (!Number.isFinite(Math.fround(value))) {
+    throw new RangeError("value must be representable as Float32")
+  }
+}
+
+function assertTotalWeight(value: number): void {
+  if (!Number.isFinite(Math.fround(value))) {
+    throw new RangeError("total point weight must be representable as Float32")
   }
 }
 
@@ -33,6 +45,8 @@ export class PointStore {
   private _dirtyMin = -1
   private _dirtyMax = -1
   private _appendOnly = false
+  private _totalWeight = 0
+  private _maxWeight = 0
 
   constructor(capacity = 1024) {
     this._minimumCapacity = Math.max(1, Math.ceil(capacity))
@@ -42,6 +56,14 @@ export class PointStore {
 
   get capacity(): number {
     return this.data.length / FLOATS_PER_POINT
+  }
+
+  get totalWeight(): number {
+    return this._totalWeight
+  }
+
+  get maxWeight(): number {
+    return this._maxWeight
   }
 
   get dirty(): boolean {
@@ -67,25 +89,44 @@ export class PointStore {
   }
 
   setPoints(points: HeatmapPoint[], bornFrame = 0): void {
-    for (const point of points) validatePoint(point)
+    let activeCount = 0
+    let totalWeight = 0
+    let maxWeight = 0
 
-    this._prepareReplacementCapacity(points.length)
-    this.count = points.length
+    for (const point of points) {
+      validatePoint(point)
+      const weight = point.value ?? 1
+
+      if (weight === 0) continue
+      activeCount++
+      totalWeight += weight
+      maxWeight = Math.max(maxWeight, weight)
+    }
+    assertTotalWeight(totalWeight)
+
+    this._prepareReplacementCapacity(activeCount)
+    this.count = activeCount
+    this._totalWeight = totalWeight
+    this._maxWeight = maxWeight
 
     const data = this.data
     const bornFrames = this._bornFrames
+    let writeIndex = 0
 
-    for (let i = 0; i < points.length; i++) {
-      const point = points[i]!
-      const offset = i * FLOATS_PER_POINT
+    for (const point of points) {
+      const weight = point.value ?? 1
+
+      if (weight === 0) continue
+      const offset = writeIndex * FLOATS_PER_POINT
 
       data[offset] = point.x
       data[offset + 1] = point.y
-      data[offset + 2] = point.value ?? 1
-      bornFrames[i] = bornFrame
+      data[offset + 2] = weight
+      bornFrames[writeIndex] = bornFrame
+      writeIndex++
     }
 
-    this._markDirty(0, points.length - 1)
+    this._markDirty(0, activeCount - 1)
     this._appendOnly = false
   }
 
@@ -100,24 +141,54 @@ export class PointStore {
         "count must be a non-negative integer within the source length",
       )
     }
+    let activeCount = 0
+    let totalWeight = 0
+    let maxWeight = 0
+
     for (let index = 0; index < count; index++) {
       const offset = index * FLOATS_PER_POINT
+      const weight = source[offset + 2]!
 
       assertCoordinate("x", source[offset]!)
       assertCoordinate("y", source[offset + 1]!)
-      assertValue(source[offset + 2]!)
+      assertValue(weight)
+      if (weight === 0) continue
+      activeCount++
+      totalWeight += weight
+      maxWeight = Math.max(maxWeight, weight)
     }
+    assertTotalWeight(totalWeight)
 
-    this._prepareReplacementCapacity(count)
-    this.data.set(source.subarray(0, count * FLOATS_PER_POINT))
-    this._bornFrames.fill(bornFrame, 0, count)
-    this.count = count
-    this._markDirty(0, count - 1)
+    this._prepareReplacementCapacity(activeCount)
+    let writeIndex = 0
+
+    for (let readIndex = 0; readIndex < count; readIndex++) {
+      const sourceOffset = readIndex * FLOATS_PER_POINT
+
+      if (source[sourceOffset + 2] === 0) continue
+      const targetOffset = writeIndex * FLOATS_PER_POINT
+
+      this.data[targetOffset] = source[sourceOffset]!
+      this.data[targetOffset + 1] = source[sourceOffset + 1]!
+      this.data[targetOffset + 2] = source[sourceOffset + 2]!
+      this._bornFrames[writeIndex] = bornFrame
+      writeIndex++
+    }
+    this.count = activeCount
+    this._totalWeight = totalWeight
+    this._maxWeight = maxWeight
+    this._markDirty(0, activeCount - 1)
     this._appendOnly = false
   }
 
   addPoint(point: HeatmapPoint, bornFrame = 0): void {
     validatePoint(point)
+    const weight = point.value ?? 1
+
+    if (weight === 0) return
+    const totalWeight = this._totalWeight + weight
+
+    assertTotalWeight(totalWeight)
 
     const index = this.count
 
@@ -128,8 +199,10 @@ export class PointStore {
 
     this.data[offset] = point.x
     this.data[offset + 1] = point.y
-    this.data[offset + 2] = point.value ?? 1
+    this.data[offset + 2] = weight
     this._bornFrames[index] = bornFrame
+    this._totalWeight = totalWeight
+    this._maxWeight = Math.max(this._maxWeight, weight)
 
     if (this._dirtyMin < 0) this._appendOnly = true
     this._markDirty(index, index)
@@ -137,6 +210,8 @@ export class PointStore {
 
   clear(): void {
     this.count = 0
+    this._totalWeight = 0
+    this._maxWeight = 0
     this._dirtyMin = -1
     this._dirtyMax = -1
     this._appendOnly = false
@@ -166,6 +241,8 @@ export class PointStore {
   ): number {
     const previousCount = this.count
     let writeIndex = 0
+    let totalWeight = 0
+    let maxWeight = 0
 
     for (let readIndex = 0; readIndex < previousCount; readIndex++) {
       const readOffset = readIndex * FLOATS_PER_POINT
@@ -180,10 +257,14 @@ export class PointStore {
       this.data[writeOffset + 1] = this.data[readOffset + 1]!
       this.data[writeOffset + 2] = weight
       this._bornFrames[writeIndex] = currentFrame
+      totalWeight += weight
+      maxWeight = Math.max(maxWeight, weight)
       writeIndex++
     }
 
     this.count = writeIndex
+    this._totalWeight = totalWeight
+    this._maxWeight = maxWeight
     this._dirtyMin = -1
     this._dirtyMax = -1
     this._appendOnly = false

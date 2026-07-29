@@ -331,6 +331,61 @@ describe("aggregatePoints", () => {
     expect(totalWeight(out, count)).toBeCloseTo(4, 5)
   })
 
+  it("merges identical cells beyond the signed Int32 coordinate range", () => {
+    const scratch = createAggregationScratch()
+    const coordinate = 2 ** 31 + 100
+    const input = new Float32Array([
+      coordinate,
+      coordinate,
+      1,
+      coordinate,
+      coordinate,
+      2,
+    ])
+    const out = new Float32Array(input.length)
+    const count = aggregatePoints(input, 2, 1, out, scratch)
+
+    expect(count).toBe(1)
+    expect(out[2]).toBe(3)
+  })
+
+  it("ignores zero-weight records in continuous output and compression", () => {
+    const activeCount = 100
+    const active = new Float32Array(activeCount * 3)
+
+    for (let index = 0; index < activeCount; index++) {
+      active.set([50, 50, 1], index * 3)
+    }
+    const withZero = new Float32Array((activeCount + 1) * 3)
+
+    withZero.set(active)
+    withZero.set([90, 90, 0], active.length)
+
+    const expected = new Float32Array(active.length * 2)
+    const actual = new Float32Array(withZero.length * 2)
+    const expectedCount = aggregatePointsContinuous(
+      active,
+      activeCount,
+      10,
+      expected,
+      createAggregationScratch(),
+      { width: 100, height: 100 },
+    )
+    const actualCount = aggregatePointsContinuous(
+      withZero,
+      activeCount + 1,
+      10,
+      actual,
+      createAggregationScratch(),
+      { width: 100, height: 100 },
+    )
+
+    expect(actualCount).toBe(expectedCount)
+    expect(Array.from(actual.subarray(0, actualCount * 3))).toEqual(
+      Array.from(expected.subarray(0, expectedCount * 3)),
+    )
+  })
+
   it("reuses scratch across calls and grows it", () => {
     const scratch = createAggregationScratch(4)
     const input = new Float32Array(100 * 3)

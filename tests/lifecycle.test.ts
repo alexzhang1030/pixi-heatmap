@@ -255,14 +255,24 @@ describe("HeatmapLayer lifecycle", () => {
       aggregation: false,
     })
 
-    layer.setRaw(new Float32Array(150_000 * 3), 150_000)
+    const large = new Float32Array(150_000 * 3)
+
+    for (let offset = 2; offset < large.length; offset += 3) {
+      large[offset] = 1
+    }
+    layer.setRaw(large, 150_000)
     layer.update(stubRenderer)
     const intensity = Reflect.get(layer, "_intensity") as object
     const chunks = Reflect.get(intensity, "_chunks") as unknown[]
 
     expect(chunks).toHaveLength(1)
 
-    layer.setRaw(new Float32Array(1_000 * 3), 1_000)
+    const small = new Float32Array(1_000 * 3)
+
+    for (let offset = 2; offset < small.length; offset += 3) {
+      small[offset] = 1
+    }
+    layer.setRaw(small, 1_000)
     layer.update(stubRenderer)
 
     const store = Reflect.get(layer, "_store") as { capacity: number }

@@ -5,8 +5,8 @@
  */
 
 export interface AggregationScratch {
-  cellX: Int32Array
-  cellY: Int32Array
+  cellX: Float64Array
+  cellY: Float64Array
   slot: Int32Array
   stamp: Int32Array
   denseSlot: Int32Array
@@ -54,8 +54,8 @@ export function createAggregationScratch(tableSize = 4096): AggregationScratch {
   const denseBuffer = new ArrayBuffer(0)
 
   return {
-    cellX: new Int32Array(size),
-    cellY: new Int32Array(size),
+    cellX: new Float64Array(size),
+    cellY: new Float64Array(size),
     slot: new Int32Array(size),
     stamp: new Int32Array(size),
     denseSlot: new Int32Array(denseBuffer),
@@ -170,8 +170,8 @@ function ensureScratchCapacity(
 
   const size = nextPowerOfTwo(Math.max(currentSize, count * 2))
 
-  scratch.cellX = new Int32Array(size)
-  scratch.cellY = new Int32Array(size)
+  scratch.cellX = new Float64Array(size)
+  scratch.cellY = new Float64Array(size)
   scratch.slot = new Int32Array(size)
   scratch.stamp = new Int32Array(size)
   scratch.generation = 0
@@ -435,6 +435,8 @@ function aggregatePointsDense(
     const x = data[offset]!
     const y = data[offset + 1]!
     const w = data[offset + 2]!
+
+    if (w === 0) continue
     const gridX = Math.floor(x * invCell) - layout.minCellX
     const gridY = Math.floor(y * invCell) - layout.minCellY
 
@@ -455,20 +457,16 @@ function aggregatePointsDense(
 
       const outOffset = outCount * 3
 
-      out[outOffset] = x * w
-      out[outOffset + 1] = y * w
+      out[outOffset] = x
+      out[outOffset + 1] = y
       out[outOffset + 2] = w
       outCount++
     } else {
       const outOffset = (encodedSlot - 1) * 3
 
-      out[outOffset] = out[outOffset]! + x * w
-      out[outOffset + 1] = out[outOffset + 1]! + y * w
-      out[outOffset + 2] = out[outOffset + 2]! + w
+      mergeCentroid(out, outOffset, x, y, w)
     }
   }
-
-  finalizeCentroids(out, outCount)
 
   return outCount
 }
@@ -494,6 +492,8 @@ function aggregatePointsHash(
     const x = data[offset]!
     const y = data[offset + 1]!
     const w = data[offset + 2]!
+
+    if (w === 0) continue
     const cx = Math.floor(x * invCell)
     const cy = Math.floor(y * invCell)
 
@@ -514,34 +514,47 @@ function aggregatePointsHash(
 
       const outOffset = outCount * 3
 
-      out[outOffset] = x * w
-      out[outOffset + 1] = y * w
+      out[outOffset] = x
+      out[outOffset + 1] = y
       out[outOffset + 2] = w
       outCount++
     } else {
       const outOffset = slot[index]! * 3
 
-      out[outOffset] = out[outOffset]! + x * w
-      out[outOffset + 1] = out[outOffset + 1]! + y * w
-      out[outOffset + 2] = out[outOffset + 2]! + w
+      mergeCentroid(out, outOffset, x, y, w)
     }
   }
-
-  finalizeCentroids(out, outCount)
 
   return outCount
 }
 
-function finalizeCentroids(out: Float32Array, outCount: number): void {
-  for (let i = 0; i < outCount; i++) {
-    const offset = i * 3
-    const w = out[offset + 2]!
+function mergeCentroid(
+  out: Float32Array,
+  offset: number,
+  x: number,
+  y: number,
+  weight: number,
+): void {
+  const previousWeight = out[offset + 2]!
+  const nextWeight = previousWeight + weight
 
-    if (w > 0) {
-      out[offset] = out[offset]! / w
-      out[offset + 1] = out[offset + 1]! / w
-    }
+  if (!Number.isFinite(Math.fround(nextWeight))) {
+    throw new RangeError("aggregated weight exceeds Float32 range")
   }
+  const ratio = weight / nextWeight
+  const nextX = out[offset]! + (x - out[offset]!) * ratio
+  const nextY = out[offset + 1]! + (y - out[offset + 1]!) * ratio
+
+  if (
+    !Number.isFinite(Math.fround(nextX)) ||
+    !Number.isFinite(Math.fround(nextY))
+  ) {
+    throw new RangeError("aggregated centroid exceeds Float32 range")
+  }
+
+  out[offset] = nextX
+  out[offset + 1] = nextY
+  out[offset + 2] = nextWeight
 }
 
 const ESTIMATE_CELL_DIVISOR = 4

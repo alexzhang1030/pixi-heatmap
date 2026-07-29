@@ -25,6 +25,22 @@ describe("HeatmapLayer point validation", () => {
     layer.destroy()
   })
 
+  it("rejects finite numbers that overflow Float32 storage", () => {
+    const layer = new HeatmapLayer({ width: 100, height: 100 })
+
+    expect(() => layer.setPoints([{ x: 1e100, y: 10, value: 1 }])).toThrow(
+      /x.*Float32/,
+    )
+    expect(() => layer.setPoints([{ x: 10, y: -1e100, value: 1 }])).toThrow(
+      /y.*Float32/,
+    )
+    expect(() => layer.addPoint({ x: 10, y: 10, value: 1e100 })).toThrow(
+      /value.*Float32/,
+    )
+
+    layer.destroy()
+  })
+
   it("rejects negative object values on replacement and append", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 
@@ -51,11 +67,15 @@ describe("HeatmapLayer point validation", () => {
     layer.destroy()
   })
 
-  it("accepts zero-valued points", () => {
+  it("accepts zero-valued points without retaining density records", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 
     expect(() => layer.setRaw(new Float32Array([10, 10, 0]))).not.toThrow()
     expect(() => layer.addPoint({ x: 20, y: 20, value: 0 })).not.toThrow()
+
+    const store = Reflect.get(layer, "_store") as { count: number }
+
+    expect(store.count).toBe(0)
 
     layer.destroy()
   })
