@@ -2,6 +2,8 @@ import type {
   AggregateJob,
   AggregateResult,
   AggregationStrategy,
+  AutoMaxCalibrationRequest,
+  AutoMaxCalibrationResult,
 } from "./protocol"
 import type { AggregationStats } from "../aggregate"
 
@@ -15,6 +17,7 @@ export type AggregateJobInput = Readonly<{
   minimumRawMix: number
   width: number
   height: number
+  calibration: AutoMaxCalibrationRequest | null
   kind: "full" | "append"
   start: number
   /** store.count covered by this job — the tail cursor it advances to. */
@@ -29,6 +32,7 @@ export type AggregateCallback = (
   count: number,
   request: AggregateJobInput,
   stats: AggregationStats,
+  calibration: AutoMaxCalibrationResult | null,
 ) => void
 
 /**
@@ -110,7 +114,15 @@ export class WorkerAggregator {
   private _run(job: AggregateJobInput, onDone: AggregateCallback): boolean {
     if (job.count <= 0) return false
 
-    const request = Object.freeze({ ...job })
+    const request = Object.freeze({
+      ...job,
+      calibration: job.calibration
+        ? Object.freeze({
+            ...job.calibration,
+            radii: Object.freeze([...job.calibration.radii]),
+          })
+        : null,
+    }) as AggregateJobInput
     const bufferByteLength =
       request.count * 3 * 4 * (request.strategy === "continuous" ? 2 : 1)
     const buffer = this._take(bufferByteLength)
@@ -132,6 +144,12 @@ export class WorkerAggregator {
       minimumRawMix: request.minimumRawMix,
       width: request.width,
       height: request.height,
+      calibration: request.calibration
+        ? {
+            ...request.calibration,
+            radii: [...request.calibration.radii],
+          }
+        : null,
     }
 
     try {
@@ -166,6 +184,7 @@ export class WorkerAggregator {
       result.count <= maxResultCount &&
       hasBuffer &&
       isValidAggregationStats(result.stats) &&
+      isValidAutoMaxCalibration(result.calibration) &&
       result.count * 3 * 4 <= buffer.byteLength
 
     if (validResult) {
@@ -177,6 +196,7 @@ export class WorkerAggregator {
         result.count,
         inflight.request,
         result.stats,
+        result.calibration,
       )
     } else {
       if (hasBuffer) this._store(buffer)
@@ -261,5 +281,42 @@ function isValidAggregationStats(stats: AggregationStats | undefined): boolean {
     Number.isFinite(stats.compressionRatio) &&
     Number.isFinite(stats.rawMix) &&
     Number.isFinite(stats.gridMix)
+  )
+}
+
+function isValidAutoMaxCalibration(
+  calibration: AutoMaxCalibrationResult | null | undefined,
+): boolean {
+  if (calibration === null) return true
+  if (
+    calibration === undefined ||
+    !["rgba16float", "rgba8unorm"].includes(calibration.format) ||
+    !Number.isFinite(calibration.resolutionScale) ||
+    calibration.resolutionScale <= 0 ||
+    !Number.isFinite(calibration.width) ||
+    calibration.width <= 0 ||
+    !Number.isFinite(calibration.height) ||
+    calibration.height <= 0 ||
+    !Number.isFinite(calibration.floor) ||
+    calibration.floor < 0 ||
+    !Number.isFinite(calibration.ceiling) ||
+    calibration.ceiling < calibration.floor ||
+    !Number.isFinite(calibration.minWeight) ||
+    calibration.minWeight < 0 ||
+    calibration.minWeight > calibration.floor ||
+    calibration.radii.length !== calibration.samples.length ||
+    calibration.radii.length > 8
+  ) {
+    return false
+  }
+
+  return calibration.samples.every(
+    (sample, index) =>
+      Number.isFinite(calibration.radii[index]) &&
+      calibration.radii[index]! > 0 &&
+      Number.isFinite(sample.radius) &&
+      sample.radius === calibration.radii[index] &&
+      Number.isFinite(sample.value) &&
+      sample.value >= 0,
   )
 }

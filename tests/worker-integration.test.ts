@@ -6,6 +6,7 @@ import {
   aggregatePoints,
   aggregatePointsContinuous,
   createAggregationScratch,
+  estimateRenderedMaxIntensity,
 } from "../src/data/aggregate"
 
 import type { AggregationStats } from "../src/data/aggregate"
@@ -97,6 +98,39 @@ class FakeWorker {
         stats.compressionRatio = count / job.count
       }
     }
+    const calibrationRequest = job.calibration
+    let floor = 0
+    let ceiling = 0
+    let minWeight = Number.POSITIVE_INFINITY
+
+    for (let offset = 2; offset < count * 3; offset += 3) {
+      const weight = out[offset]!
+
+      floor = Math.max(floor, weight)
+      ceiling += weight
+      if (weight > 0) minWeight = Math.min(minWeight, weight)
+    }
+    const calibration = calibrationRequest
+      ? {
+          ...calibrationRequest,
+          floor,
+          ceiling,
+          minWeight: Number.isFinite(minWeight) ? minWeight : 0,
+          samples: calibrationRequest.radii.map((radius) => ({
+            radius,
+            value: estimateRenderedMaxIntensity(
+              out,
+              count,
+              radius,
+              createAggregationScratch(),
+              { width: job.width, height: job.height },
+              calibrationRequest.format,
+              calibrationRequest.resolutionScale,
+            ),
+          })),
+        }
+      : null
+
     this._messageListener?.({
       data: {
         type: "result",
@@ -104,6 +138,7 @@ class FakeWorker {
         buffer: job.buffer,
         count,
         stats,
+        calibration,
       },
     } as MessageEvent<AggregateResult>)
   }
@@ -174,6 +209,7 @@ function createRecordingRenderer(): {
   const renders: RenderRecord[] = []
   const renderer = {
     gl: {},
+    context: { extensions: { colorBufferFloat: {} } },
     render: (options: {
       clear?: boolean
       target?: unknown
@@ -485,6 +521,102 @@ describe("HeatmapLayer worker aggregation coverage", () => {
     expect(worker.jobs).toHaveLength(0)
     expect(Reflect.get(layer, "_aggregationZoomPending")).toBe(false)
     expect(Reflect.get(layer, "_aggregationNeedsResubmit")).toBe(false)
+
+    layer.destroy()
+  })
+
+  it("keeps initial-job zoom calibration transient until the final snapshot", () => {
+    const { renderer } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      radius: 20,
+      aggregation: true,
+      worker: true,
+      resolution: 1,
+      maxIntensity: "auto",
+    })
+
+    layer.setRaw(createGridPoints(16_400))
+    layer.update(renderer)
+
+    const worker = FakeWorker.instances[0]!
+
+    layer.setZoom(2)
+    layer.update(renderer)
+    worker.answerNext()
+    layer.update(renderer)
+
+    const state = layer as unknown as {
+      _autoMaxSnapshotKey: string
+      _renderSnapshotFinal: boolean
+      _autoMaxSamples: Array<{ snapshotKey: string }>
+    }
+    const intermediateKey = state._autoMaxSnapshotKey
+
+    expect(state._renderSnapshotFinal).toBe(false)
+    expect(
+      state._autoMaxSamples.some(
+        (sample) => sample.snapshotKey === intermediateKey,
+      ),
+    ).toBe(false)
+
+    worker.answerNext()
+    layer.update(renderer)
+
+    expect(state._renderSnapshotFinal).toBe(true)
+    expect(state._autoMaxSnapshotKey).not.toBe(intermediateKey)
+    expect(
+      state._autoMaxSamples.some(
+        (sample) => sample.snapshotKey === state._autoMaxSnapshotKey,
+      ),
+    ).toBe(true)
+
+    layer.destroy()
+  })
+
+  it("installs full worker calibration at the frame boundary", () => {
+    const { renderer } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      radius: 20,
+      aggregation: true,
+      aggregationCellSize: 10,
+      worker: true,
+      resolution: 1,
+      maxIntensity: "auto",
+    })
+    const estimator = vi.spyOn(
+      layer as unknown as {
+        _estimateMaxIntensity(
+          data: Float32Array,
+          count: number,
+          radius: number,
+        ): number
+      },
+      "_estimateMaxIntensity",
+    )
+
+    layer.setRaw(new Float32Array([10, 10, 1, 14, 10, 1, 20, 10, 1]))
+    layer.update(renderer)
+
+    const worker = FakeWorker.instances[0]!
+
+    worker.answerNext()
+    layer.update(renderer)
+
+    const state = layer as unknown as {
+      _autoMaxSnapshotKey: string
+      _autoMaxSamples: Array<{ snapshotKey: string }>
+    }
+
+    expect(estimator).not.toHaveBeenCalled()
+    expect(
+      state._autoMaxSamples.filter(
+        (sample) => sample.snapshotKey === state._autoMaxSnapshotKey,
+      ),
+    ).toHaveLength(5)
 
     layer.destroy()
   })

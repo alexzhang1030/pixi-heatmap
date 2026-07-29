@@ -47,6 +47,7 @@ export class PointStore {
   private _appendOnly = false
   private _totalWeight = 0
   private _maxWeight = 0
+  private _minWeight = 0
 
   constructor(capacity = 1024) {
     this._minimumCapacity = Math.max(1, Math.ceil(capacity))
@@ -64,6 +65,10 @@ export class PointStore {
 
   get maxWeight(): number {
     return this._maxWeight
+  }
+
+  get minWeight(): number {
+    return this._minWeight
   }
 
   get dirty(): boolean {
@@ -92,6 +97,7 @@ export class PointStore {
     let activeCount = 0
     let totalWeight = 0
     let maxWeight = 0
+    let minimumPositiveWeight = Number.POSITIVE_INFINITY
 
     for (const point of points) {
       validatePoint(point)
@@ -101,6 +107,7 @@ export class PointStore {
       activeCount++
       totalWeight += weight
       maxWeight = Math.max(maxWeight, weight)
+      minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
     }
     assertTotalWeight(totalWeight)
 
@@ -108,6 +115,7 @@ export class PointStore {
     this.count = activeCount
     this._totalWeight = totalWeight
     this._maxWeight = maxWeight
+    this._minWeight = activeCount > 0 ? minimumPositiveWeight : 0
 
     const data = this.data
     const bornFrames = this._bornFrames
@@ -144,6 +152,7 @@ export class PointStore {
     let activeCount = 0
     let totalWeight = 0
     let maxWeight = 0
+    let minimumPositiveWeight = Number.POSITIVE_INFINITY
 
     for (let index = 0; index < count; index++) {
       const offset = index * FLOATS_PER_POINT
@@ -156,6 +165,7 @@ export class PointStore {
       activeCount++
       totalWeight += weight
       maxWeight = Math.max(maxWeight, weight)
+      minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
     }
     assertTotalWeight(totalWeight)
 
@@ -177,6 +187,7 @@ export class PointStore {
     this.count = activeCount
     this._totalWeight = totalWeight
     this._maxWeight = maxWeight
+    this._minWeight = activeCount > 0 ? minimumPositiveWeight : 0
     this._markDirty(0, activeCount - 1)
     this._appendOnly = false
   }
@@ -203,6 +214,8 @@ export class PointStore {
     this._bornFrames[index] = bornFrame
     this._totalWeight = totalWeight
     this._maxWeight = Math.max(this._maxWeight, weight)
+    this._minWeight =
+      this._minWeight === 0 ? weight : Math.min(this._minWeight, weight)
 
     if (this._dirtyMin < 0) this._appendOnly = true
     this._markDirty(index, index)
@@ -212,6 +225,7 @@ export class PointStore {
     this.count = 0
     this._totalWeight = 0
     this._maxWeight = 0
+    this._minWeight = 0
     this._dirtyMin = -1
     this._dirtyMax = -1
     this._appendOnly = false
@@ -243,6 +257,7 @@ export class PointStore {
     let writeIndex = 0
     let totalWeight = 0
     let maxWeight = 0
+    let minimumPositiveWeight = Number.POSITIVE_INFINITY
 
     for (let readIndex = 0; readIndex < previousCount; readIndex++) {
       const readOffset = readIndex * FLOATS_PER_POINT
@@ -259,12 +274,14 @@ export class PointStore {
       this._bornFrames[writeIndex] = currentFrame
       totalWeight += weight
       maxWeight = Math.max(maxWeight, weight)
+      minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
       writeIndex++
     }
 
     this.count = writeIndex
     this._totalWeight = totalWeight
     this._maxWeight = maxWeight
+    this._minWeight = writeIndex > 0 ? minimumPositiveWeight : 0
     this._dirtyMin = -1
     this._dirtyMax = -1
     this._appendOnly = false

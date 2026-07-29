@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  accumulationWeightScale,
   aggregatePoints,
   aggregatePointsContinuous,
   createAggregationScratch,
   estimateMaxIntensity,
+  estimateRenderedMaxIntensity,
 } from "../src/data/aggregate"
 
 import type { AggregationStats } from "../src/data/aggregate"
@@ -469,6 +471,26 @@ describe("aggregatePoints", () => {
     )
   })
 
+  it("rejects continuous outputs that exceed Float32 storage", () => {
+    const count = 100
+    const input = new Float32Array(count * 3)
+    const out = new Float32Array(count * 6)
+
+    for (let index = 0; index < count; index++) {
+      input.set([1, 1, 1], index * 3)
+    }
+
+    expect(() =>
+      aggregatePointsContinuous(
+        input,
+        count,
+        1e100,
+        out,
+        createAggregationScratch(),
+      ),
+    ).toThrow("continuous x exceeds Float32 range")
+  })
+
   it("reuses scratch across calls and grows it", () => {
     const scratch = createAggregationScratch(4)
     const input = new Float32Array(100 * 3)
@@ -584,6 +606,47 @@ describe("estimateMaxIntensity", () => {
 
     expect(mathematical).toBeGreaterThan(3000)
     expect(float16).toBe(1024)
+  })
+
+  it("keeps a legal high-weight float16 peak finite through accumulation scaling", () => {
+    const input = new Float32Array([10, 10, 70_000])
+    const scale = accumulationWeightScale("rgba16float", 70_000, 70_000, 70_000)
+    const peak = estimateRenderedMaxIntensity(
+      input,
+      1,
+      20,
+      createAggregationScratch(),
+      undefined,
+      "rgba16float",
+    )
+
+    expect(scale).toBe(0.25)
+    expect(Number.isFinite(peak)).toBe(true)
+    expect(peak).toBeGreaterThan(69_000)
+  })
+
+  it("models visible accumulation for repeated rgba8 contributions", () => {
+    const count = 1_000
+    const input = new Float32Array(count * 3)
+
+    for (let index = 0; index < count; index++) {
+      input[index * 3] = 10
+      input[index * 3 + 1] = 10
+      input[index * 3 + 2] = 1
+    }
+
+    const scale = accumulationWeightScale("rgba8unorm", count, 1, count)
+    const peak = estimateRenderedMaxIntensity(
+      input,
+      count,
+      20,
+      createAggregationScratch(),
+      undefined,
+      "rgba8unorm",
+    )
+
+    expect(scale).toBeGreaterThan(1 / 255)
+    expect(peak).toBeGreaterThan(250)
   })
 
   it("matches the hash peak estimate exactly on a bounded grid", () => {

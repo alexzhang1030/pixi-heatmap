@@ -90,6 +90,25 @@ describe("PointStore", () => {
     expect(store.dirtyMax).toBe(1)
   })
 
+  it("tracks the positive weight range across replacement and append", () => {
+    const store = new PointStore(8)
+
+    store.setPoints([
+      { x: 1, y: 1, value: 4 },
+      { x: 2, y: 2, value: 0.25 },
+    ])
+
+    expect(store.totalWeight).toBe(4.25)
+    expect(store.minWeight).toBe(0.25)
+    expect(store.maxWeight).toBe(4)
+
+    store.addPoint({ x: 3, y: 3, value: 0.125 })
+
+    expect(store.totalWeight).toBe(4.375)
+    expect(store.minWeight).toBe(0.125)
+    expect(store.maxWeight).toBe(4)
+  })
+
   it("drops zero-weight points from every ingestion path", () => {
     const store = new PointStore(8)
 

@@ -10,10 +10,11 @@ import type {
 import { AdaptiveResolution } from "./adaptive"
 import { ColorizeMesh } from "./ColorizeMesh"
 import {
+  accumulationWeightScale,
   aggregatePoints,
   aggregatePointsContinuous,
   createAggregationScratch,
-  estimateMaxIntensity,
+  estimateRenderedMaxIntensity,
 } from "./data/aggregate"
 import { PointStore } from "./data/point-store"
 import { createHeatmapWorker, WorkerAggregator } from "./data/worker/bridge"
@@ -33,7 +34,12 @@ import type {
   AggregationScratch,
   AggregationStats,
 } from "./data/aggregate"
-import type { AggregationStrategy } from "./data/worker/protocol"
+import type {
+  AggregationStrategy,
+  AutoMaxCalibrationRequest,
+  AutoMaxCalibrationResult,
+  AutoMaxCalibrationSample,
+} from "./data/worker/protocol"
 import type {
   HeatmapGradient,
   HeatmapLayerOptions,
@@ -65,8 +71,24 @@ const RADIUS_FOLLOWING_RAW_POINT_LIMIT = 12_000
 const RADIUS_FOLLOWING_CONTINUOUS_POINT_LIMIT = 20_000
 
 interface AutoMaxSample {
+  snapshotKey: string
   radius: number
   value: number
+}
+
+interface RenderSnapshotIdentity {
+  sourceVersion: number
+  generation: number
+  configKey: string
+  effectiveStrategy: AggregationStats["effectiveStrategy"] | "composite"
+  coveredEnd: number
+}
+
+interface AutoMaxSource {
+  data: Float32Array
+  count: number
+  snapshotKey: string
+  final: boolean
 }
 
 interface AggregationIdentity {
@@ -81,6 +103,7 @@ interface SplatResult {
   append: boolean
   strategy: AggregationStrategy
   stats: AggregationStats
+  calibration: AutoMaxCalibrationResult | null
   preserveAutoMaxSamples: boolean
   /** Cell size used to build this result, for matching zoom refinements. */
   aggregationCellSize: number
@@ -149,6 +172,12 @@ export class HeatmapLayer extends Container {
   private _autoMaxFloor = 1
   private _autoMaxCeiling = Number.POSITIVE_INFINITY
   private readonly _autoMaxSamples: AutoMaxSample[] = []
+  private _renderSnapshotIdentity: RenderSnapshotIdentity | null = null
+  private _renderSnapshotFinal = true
+  private _renderSnapshotTotalWeight = 0
+  private _renderSnapshotMinWeight = 0
+  private _autoMaxSnapshotKey = ""
+  private _autoMaxAnchorSnapshotKey = ""
   private _autoMaxZoomPending = false
   private _autoMaxZoomDueAt = 0
   private _autoMaxTransitionStartValue = 0
@@ -164,6 +193,8 @@ export class HeatmapLayer extends Container {
   private _autoMaxSource = new Float32Array(0)
   private _autoMaxSourceCount = 0
   private _autoMaxSourceComplete = false
+  private _autoMaxSourceSnapshotKey = ""
+  private _autoMaxSourceFinal = true
   private _aggOut = new Float32Array(0)
   private readonly _syncResultPool: Float32Array[] = []
   private _decayFrame = 0
@@ -383,6 +414,8 @@ export class HeatmapLayer extends Container {
 
   private _prepareEmptyField(): void {
     this._intensity.clear()
+    this._clearRenderSnapshot()
+    this._clearAutoMaxSource()
     this._masterSplatBuffersStale = false
     this._resplatAggregationMasterWhilePending = false
     this._incrementalMin = -1
@@ -630,7 +663,8 @@ export class HeatmapLayer extends Container {
     if (this._options.maxIntensity !== "auto") return false
 
     const radius = this._intensity.radius
-    const sample = this._findAutoMaxSample(radius)
+    const snapshotKey = this._autoMaxSnapshotKey
+    const sample = this._findAutoMaxSample(radius, snapshotKey)
 
     if (sample) {
       this._applyMaxIntensity(sample.value)
@@ -638,9 +672,15 @@ export class HeatmapLayer extends Container {
       return true
     }
 
-    if (this._autoMaxAnchorRadius <= 0) return false
+    if (
+      !snapshotKey ||
+      this._autoMaxAnchorSnapshotKey !== snapshotKey ||
+      this._autoMaxAnchorRadius <= 0
+    ) {
+      return false
+    }
 
-    this._applyMaxIntensity(this._predictAutoMax(radius))
+    this._applyMaxIntensity(this._predictAutoMax(radius, snapshotKey))
 
     return false
   }
@@ -888,6 +928,8 @@ export class HeatmapLayer extends Container {
   }
 
   private _stageDirectStoreChange(dirtyMin: number, dirtyMax: number): void {
+    this._setRawRenderSnapshot()
+    this._syncAccumulationEncoding()
     const incrementalAppend = this._store.appendOnly && !this._fullSplatNeeded
 
     if (incrementalAppend) {
@@ -1106,6 +1148,7 @@ export class HeatmapLayer extends Container {
       append: true,
       strategy,
       stats,
+      calibration: null,
       preserveAutoMaxSamples: false,
       aggregationCellSize: this._options.aggregationCellSize,
       start: dirtyMin,
@@ -1135,16 +1178,35 @@ export class HeatmapLayer extends Container {
 
     let data = this._store.data
     let count = this._store.count
+    let effectiveStrategy: RenderSnapshotIdentity["effectiveStrategy"] = "raw"
 
     if (this._options.aggregation && count > 0) {
+      const strategy = this._aggregationStrategy()
+      const stats = this._createAggregationStats(strategy, count)
+
       this._ensureAggregationOutput(count)
-      count = this._aggregatePoints(data, count, this._aggOut)
+      count = this._aggregatePoints(data, count, this._aggOut, strategy, stats)
       data = this._aggOut
-      if (this._options.maxIntensity === "auto") {
-        this._replaceAutoMaxSource(data, count)
-      }
+      effectiveStrategy = stats.effectiveStrategy
     }
 
+    this._setRenderSnapshot(
+      {
+        sourceVersion: this._sourceVersion,
+        generation: this._aggregationGeneration,
+        configKey: this._options.aggregation
+          ? this._aggregationConfigKey()
+          : "direct-decay",
+        effectiveStrategy,
+        coveredEnd: this._store.count,
+      },
+      true,
+    )
+    this._replaceRenderSnapshotWeightRange(data, count, null)
+    this._syncAccumulationEncoding()
+    if (this._options.aggregation && this._options.maxIntensity === "auto") {
+      this._replaceAutoMaxSource(data, count)
+    }
     this._intensity.write(data, count, 0, count - 1)
     this._masterSplatBuffersStale = false
     this._updateAutoMax(data, count)
@@ -1220,6 +1282,10 @@ export class HeatmapLayer extends Container {
     const strategy = this._aggregationStrategy()
     const minimumRawMix = this._continuousMinimumRawMix()
     const configKey = this._aggregationConfigKey()
+    const calibration =
+      !append && this._options.maxIntensity === "auto"
+        ? this._createAutoMaxCalibrationRequest()
+        : null
     const jobStart = append ? start : 0
     const end = this._store.count
     const count = end - jobStart
@@ -1258,6 +1324,7 @@ export class HeatmapLayer extends Container {
         minimumRawMix,
         width: this._options.width,
         height: this._options.height,
+        calibration,
         kind: append ? "append" as const : "full" as const,
         start: jobStart,
         end,
@@ -1267,7 +1334,7 @@ export class HeatmapLayer extends Container {
       }
       const submitted = this._aggregator.submit(
         request,
-        (out, outCount, completed, stats) => {
+        (out, outCount, completed, stats, completedCalibration) => {
           if (completed.kind === "full") {
             this._fullAggregationPending = false
           }
@@ -1295,6 +1362,7 @@ export class HeatmapLayer extends Container {
             append: completedAppend,
             strategy: completed.strategy,
             stats,
+            calibration: completedCalibration,
             preserveAutoMaxSamples,
             aggregationCellSize: completed.cellSize,
             start: completed.start,
@@ -1344,6 +1412,7 @@ export class HeatmapLayer extends Container {
       append,
       strategy,
       stats,
+      calibration: null,
       preserveAutoMaxSamples,
       aggregationCellSize,
       start: jobStart,
@@ -1643,6 +1712,9 @@ export class HeatmapLayer extends Container {
         // master chunk buffers intentionally stay stale — marked so the
         // next full-splat trigger re-aggregates the whole store instead.
         this._pendingSplats.push(result)
+        this._setCompositeRenderSnapshot(result)
+        this._appendRenderSnapshotWeightRange(result.data, result.count)
+        this._syncAccumulationEncoding()
         this._appendsSinceSync = true
         this._continuousResultIsRaw = false
         this._aggregationAppendBatches++
@@ -1668,12 +1740,19 @@ export class HeatmapLayer extends Container {
       for (const splat of this._pendingSplats) splat.release?.()
       this._pendingSplats.length = 0
 
+      this._replaceRenderSnapshotWeightRange(
+        result.data,
+        result.count,
+        result.calibration,
+      )
+      this._syncAccumulationEncoding()
       this._intensity.write(
         result.data,
         result.count,
         0,
         Math.max(0, result.count - 1),
       )
+      this._setResultRenderSnapshot(result, !renderableZoomIntermediate)
       this._masterSplatBuffersStale = false
       this._resplatAggregationMasterWhilePending = false
       this._appendsSinceSync = false
@@ -1692,15 +1771,20 @@ export class HeatmapLayer extends Container {
       // above the raw one. A reusable copy stays available as the complete
       // zoom-normalization source after this result returns to its pool.
       if (this._options.maxIntensity === "auto") {
-        this._replaceAutoMaxSource(result.data, result.count)
-        if (result.preserveAutoMaxSamples) {
-          if (
-            result.aggregationCellSize === this._options.aggregationCellSize
-          ) {
-            this._updateZoomAutoMax()
+        this._replaceAutoMaxSource(
+          result.data,
+          result.count,
+          this._autoMaxSnapshotKey,
+          !renderableZoomIntermediate,
+        )
+        if (renderableZoomIntermediate) {
+          if (!this._applyTransientAutoMaxCalibration(result.calibration)) {
+            this._updateTransientAutoMax(result.data, result.count)
           }
         } else {
-          this._updateAutoMax(result.data, result.count)
+          if (!this._applyAutoMaxCalibration(result.calibration)) {
+            this._updateAutoMax(result.data, result.count)
+          }
         }
       } else {
         this._clearAutoMaxSource()
@@ -1725,7 +1809,153 @@ export class HeatmapLayer extends Container {
     }
   }
 
-  private _replaceAutoMaxSource(data: Float32Array, count: number): void {
+  private _setRawRenderSnapshot(): void {
+    this._renderSnapshotTotalWeight = this._store.totalWeight
+    this._renderSnapshotMinWeight = this._store.minWeight
+    this._setRenderSnapshot(
+      {
+        sourceVersion: this._sourceVersion,
+        generation: this._aggregationGeneration,
+        configKey: this._options.aggregation
+          ? this._aggregationConfigKey()
+          : "direct",
+        effectiveStrategy: "raw",
+        coveredEnd: this._store.count,
+      },
+      true,
+    )
+  }
+
+  private _setResultRenderSnapshot(
+    result: PendingResult,
+    final: boolean,
+  ): void {
+    this._setRenderSnapshot(
+      {
+        sourceVersion: result.sourceVersion,
+        generation: result.generation,
+        configKey: result.configKey,
+        effectiveStrategy: result.stats.effectiveStrategy,
+        coveredEnd: result.end,
+      },
+      final,
+    )
+  }
+
+  private _setCompositeRenderSnapshot(result: PendingResult): void {
+    this._setRenderSnapshot(
+      {
+        sourceVersion: result.sourceVersion,
+        generation: result.generation,
+        configKey: result.configKey,
+        effectiveStrategy: "composite",
+        coveredEnd: result.end,
+      },
+      true,
+    )
+  }
+
+  private _setRenderSnapshot(
+    identity: RenderSnapshotIdentity,
+    final: boolean,
+  ): void {
+    this._renderSnapshotIdentity = { ...identity }
+    this._renderSnapshotFinal = final
+    this._refreshAutoMaxSnapshotKey()
+  }
+
+  private _refreshAutoMaxSnapshotKey(): boolean {
+    const previousKey = this._autoMaxSnapshotKey
+    const identity = this._renderSnapshotIdentity
+
+    this._autoMaxSnapshotKey = identity
+      ? [
+          identity.sourceVersion,
+          identity.generation,
+          identity.configKey,
+          identity.effectiveStrategy,
+          identity.coveredEnd,
+          this._options.width,
+          this._options.height,
+          this._resolutionScale,
+          this._format,
+        ].join(":")
+      : ""
+
+    if (previousKey && this._autoMaxSourceSnapshotKey === previousKey) {
+      this._autoMaxSourceSnapshotKey = this._autoMaxSnapshotKey
+    }
+
+    return previousKey !== this._autoMaxSnapshotKey
+  }
+
+  private _clearRenderSnapshot(): void {
+    this._renderSnapshotIdentity = null
+    this._renderSnapshotFinal = true
+    this._renderSnapshotTotalWeight = 0
+    this._renderSnapshotMinWeight = 0
+    this._autoMaxSnapshotKey = ""
+    this._autoMaxAnchorSnapshotKey = ""
+  }
+
+  private _replaceRenderSnapshotWeightRange(
+    data: Float32Array,
+    count: number,
+    calibration: AutoMaxCalibrationResult | null,
+  ): void {
+    if (calibration) {
+      this._renderSnapshotTotalWeight = calibration.ceiling
+      this._renderSnapshotMinWeight = calibration.minWeight
+
+      return
+    }
+
+    const range = this._measureWeightRange(data, count)
+
+    this._renderSnapshotTotalWeight = range.total
+    this._renderSnapshotMinWeight = range.min
+  }
+
+  private _appendRenderSnapshotWeightRange(
+    data: Float32Array,
+    count: number,
+  ): void {
+    const range = this._measureWeightRange(data, count)
+
+    this._renderSnapshotTotalWeight += range.total
+    this._renderSnapshotMinWeight =
+      this._renderSnapshotMinWeight > 0 && range.min > 0
+        ? Math.min(this._renderSnapshotMinWeight, range.min)
+        : Math.max(this._renderSnapshotMinWeight, range.min)
+  }
+
+  private _measureWeightRange(data: Float32Array, count: number): {
+    total: number
+    min: number
+  } {
+    let total = 0
+    let min = Number.POSITIVE_INFINITY
+
+    for (let offset = 2; offset < count * 3; offset += 3) {
+      const weight = data[offset]!
+
+      if (weight <= 0) continue
+      total += weight
+      min = Math.min(min, weight)
+    }
+
+    return {
+      total,
+      min: Number.isFinite(min) ? min : 0,
+    }
+  }
+
+  private _replaceAutoMaxSource(
+    data: Float32Array,
+    count: number,
+    snapshotKey = this._autoMaxSnapshotKey,
+    final = this._renderSnapshotFinal,
+  ): void {
     const required = count * 3
 
     if (
@@ -1742,9 +1972,15 @@ export class HeatmapLayer extends Container {
     this._autoMaxSource.set(data.subarray(0, required), 0)
     this._autoMaxSourceCount = count
     this._autoMaxSourceComplete = true
+    this._autoMaxSourceSnapshotKey = snapshotKey
+    this._autoMaxSourceFinal = final
   }
 
-  private _appendAutoMaxSource(data: Float32Array, count: number): void {
+  private _appendAutoMaxSource(
+    data: Float32Array,
+    count: number,
+    snapshotKey = this._autoMaxSnapshotKey,
+  ): void {
     const previousCount = this._autoMaxSourceCount
     const totalCount = previousCount + count
     const required = totalCount * 3
@@ -1762,18 +1998,19 @@ export class HeatmapLayer extends Container {
     this._autoMaxSource.set(data.subarray(0, count * 3), previousCount * 3)
     this._autoMaxSourceCount = totalCount
     this._autoMaxSourceComplete = true
+    this._autoMaxSourceSnapshotKey = snapshotKey
+    this._autoMaxSourceFinal = true
   }
 
   private _clearAutoMaxSource(releaseCapacity = false): void {
     if (releaseCapacity) this._autoMaxSource = new Float32Array(0)
     this._autoMaxSourceCount = 0
     this._autoMaxSourceComplete = false
+    this._autoMaxSourceSnapshotKey = ""
+    this._autoMaxSourceFinal = true
   }
 
-  private _getAutoMaxSource(): {
-    data: Float32Array
-    count: number
-  } | null {
+  private _getAutoMaxSource(): AutoMaxSource | null {
     if (
       !this._options.aggregation ||
       this._aggregationStrategy() === "raw" ||
@@ -1782,6 +2019,8 @@ export class HeatmapLayer extends Container {
       return {
         data: this._store.data,
         count: this._store.count,
+        snapshotKey: this._autoMaxSnapshotKey,
+        final: this._renderSnapshotFinal,
       }
     }
 
@@ -1789,6 +2028,8 @@ export class HeatmapLayer extends Container {
       return {
         data: this._autoMaxSource,
         count: this._autoMaxSourceCount,
+        snapshotKey: this._autoMaxSourceSnapshotKey,
+        final: this._autoMaxSourceFinal,
       }
     }
 
@@ -1868,15 +2109,125 @@ export class HeatmapLayer extends Container {
     }
   }
 
+  private _createAutoMaxCalibrationRequest(): AutoMaxCalibrationRequest {
+    const radius = this._intensity.radius
+
+    return {
+      radii: [
+        radius,
+        ...AUTO_MAX_CALIBRATION_RADIUS_RATIOS.map((ratio) => radius * ratio),
+      ],
+      format: this._format,
+      resolutionScale: this._resolutionScale,
+      width: this._options.width,
+      height: this._options.height,
+    }
+  }
+
+  private _applyAutoMaxCalibration(
+    calibration: AutoMaxCalibrationResult | null,
+  ): boolean {
+    if (!calibration || !this._matchesAutoMaxRenderConfiguration(calibration)) {
+      return false
+    }
+
+    const anchor = this._findCalibrationSample(
+      calibration,
+      this._intensity.radius,
+    )
+
+    if (!anchor) return false
+
+    this._lastAutoMaxEstimate = performance.now()
+    this._autoMaxPending = false
+    this._autoMaxDueAt = 0
+    this._autoMaxCeiling = Math.max(calibration.floor, calibration.ceiling)
+    this._setAutoMaxAnchor(
+      anchor.value,
+      calibration.floor,
+      this._autoMaxSnapshotKey,
+    )
+    for (const sample of calibration.samples) {
+      this._cacheAutoMaxSample(
+        sample.radius,
+        Math.max(calibration.floor, sample.value),
+        this._autoMaxSnapshotKey,
+      )
+    }
+
+    return true
+  }
+
+  private _applyTransientAutoMaxCalibration(
+    calibration: AutoMaxCalibrationResult | null,
+  ): boolean {
+    if (!calibration || !this._matchesAutoMaxRenderConfiguration(calibration)) {
+      return false
+    }
+
+    const sample = this._findCalibrationSample(
+      calibration,
+      this._intensity.radius,
+    )
+
+    if (!sample) return false
+
+    this._lastAutoMaxEstimate = performance.now()
+    this._autoMaxPending = false
+    this._autoMaxDueAt = 0
+    this._transitionMaxIntensity(
+      Math.max(calibration.floor, sample.value, 1e-6),
+    )
+
+    return true
+  }
+
+  private _matchesAutoMaxRenderConfiguration(
+    calibration: AutoMaxCalibrationResult,
+  ): boolean {
+    return (
+      calibration.format === this._format &&
+      calibration.resolutionScale === this._resolutionScale &&
+      calibration.width === this._options.width &&
+      calibration.height === this._options.height
+    )
+  }
+
+  private _findCalibrationSample(
+    calibration: AutoMaxCalibrationResult,
+    radius: number,
+  ): AutoMaxCalibrationSample | null {
+    for (const sample of calibration.samples) {
+      const relativeDifference =
+        Math.abs(sample.radius - radius) / Math.max(sample.radius, radius)
+
+      if (relativeDifference <= 0.001) return sample
+    }
+
+    return null
+  }
+
   private _updateAutoMax(data?: Float32Array, count?: number): void {
     if (this._options.maxIntensity !== "auto") return
 
-    const source =
-      data && count !== undefined ? { data, count } : this._getAutoMaxSource()
+    const source: AutoMaxSource | null =
+      data && count !== undefined
+        ? {
+            data,
+            count,
+            snapshotKey: this._autoMaxSnapshotKey,
+            final: this._renderSnapshotFinal,
+          }
+        : this._getAutoMaxSource()
 
     if (!source) {
       this._autoMaxPending = false
       this._autoMaxDueAt = 0
+
+      return
+    }
+    if (!source.final) {
+      this._updateTransientAutoMax(source.data, source.count)
 
       return
     }
@@ -1891,18 +2242,44 @@ export class HeatmapLayer extends Container {
       this._intensity.radius,
     )
 
-    this._setAutoMaxAnchor(estimate, floor)
-    this._cacheAutoMaxCalibration(source.data, source.count)
+    this._setAutoMaxAnchor(estimate, floor, source.snapshotKey)
+    this._cacheAutoMaxCalibration(source.data, source.count, source.snapshotKey)
+  }
+
+  private _updateTransientAutoMax(data: Float32Array, count: number): void {
+    this._lastAutoMaxEstimate = performance.now()
+    this._autoMaxPending = false
+    this._autoMaxDueAt = 0
+    let floor = 0
+
+    for (let offset = 2; offset < count * 3; offset += 3) {
+      floor = Math.max(floor, data[offset]!)
+    }
+
+    const estimate = this._estimateMaxIntensity(
+      data,
+      count,
+      this._intensity.radius,
+    )
+
+    this._transitionMaxIntensity(Math.max(floor, estimate, 1e-6))
   }
 
   private _updateZoomAutoMax(): void {
-    this._autoMaxZoomPending = false
-    this._autoMaxZoomDueAt = 0
     if (this._options.maxIntensity !== "auto") return
 
     const source = this._getAutoMaxSource()
 
     if (!source) return
+    if (!source.final) {
+      this._autoMaxZoomPending = true
+      this._autoMaxZoomDueAt = performance.now() + AUTO_MAX_SETTLE_MS
+
+      return
+    }
+
+    this._autoMaxZoomPending = false
+    this._autoMaxZoomDueAt = 0
 
     this._lastAutoMaxEstimate = performance.now()
     const floor = this._updateAutoMaxBounds(source.data, source.count)
@@ -1914,7 +2291,7 @@ export class HeatmapLayer extends Container {
     const value = Math.max(floor, estimate)
 
     this._autoMaxFloor = Math.max(1e-6, floor)
-    this._cacheAutoMaxSample(this._intensity.radius, value)
+    this._cacheAutoMaxSample(this._intensity.radius, value, source.snapshotKey)
     this._transitionMaxIntensity(value)
   }
 
@@ -1934,21 +2311,35 @@ export class HeatmapLayer extends Container {
     return floor
   }
 
-  private _setAutoMaxAnchor(value: number, floor: number = 1): void {
-    this._clearAutoMaxSamples(true)
+  private _setAutoMaxAnchor(
+    value: number,
+    floor: number = 1,
+    snapshotKey = this._autoMaxSnapshotKey,
+  ): void {
+    this._removeAutoMaxSamples(snapshotKey)
+    this._autoMaxZoomPending = false
+    this._autoMaxZoomDueAt = 0
+    this._cancelAutoMaxTransition()
     this._autoMaxAnchorRadius = this._intensity.radius
+    this._autoMaxAnchorSnapshotKey = snapshotKey
     this._autoMaxFloor = Math.max(1e-6, floor)
     this._autoMaxAnchorValue = Math.max(this._autoMaxFloor, value)
     this._cacheAutoMaxSample(
       this._autoMaxAnchorRadius,
       this._autoMaxAnchorValue,
+      snapshotKey,
     )
     this._applyMaxIntensity(this._autoMaxAnchorValue)
   }
 
-  private _findAutoMaxSample(radius: number): AutoMaxSample | null {
+  private _findAutoMaxSample(
+    radius: number,
+    snapshotKey = this._autoMaxSnapshotKey,
+  ): AutoMaxSample | null {
     for (let index = this._autoMaxSamples.length - 1; index >= 0; index--) {
       const sample = this._autoMaxSamples[index]!
+
+      if (sample.snapshotKey !== snapshotKey) continue
       const relativeDifference =
         Math.abs(sample.radius - radius) / Math.max(sample.radius, radius)
 
@@ -1958,13 +2349,17 @@ export class HeatmapLayer extends Container {
     return null
   }
 
-  private _predictAutoMax(radius: number): number {
+  private _predictAutoMax(
+    radius: number,
+    snapshotKey = this._autoMaxSnapshotKey,
+  ): number {
     let lower: AutoMaxSample | null = null
     let lowerNeighbor: AutoMaxSample | null = null
     let upper: AutoMaxSample | null = null
     let upperNeighbor: AutoMaxSample | null = null
 
     for (const sample of this._autoMaxSamples) {
+      if (sample.snapshotKey !== snapshotKey) continue
       if (sample.radius < radius) {
         if (!lower || sample.radius > lower.radius) {
           lowerNeighbor = lower
@@ -2024,8 +2419,13 @@ export class HeatmapLayer extends Container {
     )
   }
 
-  private _cacheAutoMaxSample(radius: number, value: number): void {
-    const sample = this._findAutoMaxSample(radius)
+  private _cacheAutoMaxSample(
+    radius: number,
+    value: number,
+    snapshotKey = this._autoMaxSnapshotKey,
+  ): void {
+    if (!snapshotKey) return
+    const sample = this._findAutoMaxSample(radius, snapshotKey)
 
     if (sample) {
       sample.radius = radius
@@ -2035,6 +2435,7 @@ export class HeatmapLayer extends Container {
     }
 
     this._autoMaxSamples.push({
+      snapshotKey,
       radius,
       value: Math.max(this._autoMaxFloor, value),
     })
@@ -2043,7 +2444,11 @@ export class HeatmapLayer extends Container {
     }
   }
 
-  private _cacheAutoMaxCalibration(data: Float32Array, count: number): void {
+  private _cacheAutoMaxCalibration(
+    data: Float32Array,
+    count: number,
+    snapshotKey = this._autoMaxSnapshotKey,
+  ): void {
     for (const ratio of AUTO_MAX_CALIBRATION_RADIUS_RATIOS) {
       const radius = this._autoMaxAnchorRadius * ratio
       const value = Math.max(
@@ -2051,7 +2456,17 @@ export class HeatmapLayer extends Container {
         this._estimateMaxIntensity(data, count, radius),
       )
 
-      this._cacheAutoMaxSample(radius, value)
+      this._cacheAutoMaxSample(radius, value, snapshotKey)
+    }
+  }
+
+  private _removeAutoMaxSamples(snapshotKey: string): void {
+    if (!snapshotKey) return
+
+    for (let index = this._autoMaxSamples.length - 1; index >= 0; index--) {
+      if (this._autoMaxSamples[index]!.snapshotKey === snapshotKey) {
+        this._autoMaxSamples.splice(index, 1)
+      }
     }
   }
 
@@ -2060,19 +2475,20 @@ export class HeatmapLayer extends Container {
     count: number,
     radius: number,
   ): number {
-    return estimateMaxIntensity(
+    return estimateRenderedMaxIntensity(
       data,
       count,
       radius,
       this._scratch,
       this._aggregationBounds,
-      this._format === "rgba16float" ? "float16" : "float32",
+      this._format,
       this._resolutionScale,
     )
   }
 
   private _clearAutoMaxSamples(preserveCeiling = false): void {
     this._autoMaxSamples.length = 0
+    this._autoMaxAnchorSnapshotKey = ""
     this._autoMaxZoomPending = false
     this._autoMaxZoomDueAt = 0
     if (!preserveCeiling) {
@@ -2141,15 +2557,24 @@ export class HeatmapLayer extends Container {
   private _writeMaxIntensity(value: number): void {
     this._maxIntensity = Math.max(1e-6, value)
 
-    if (this._format === "rgba8unorm") {
-      // Unorm targets clamp at 1, so weights are pre-scaled and the filter
-      // normalizes against 1 instead.
-      this._intensity.weightScale = 1 / this._maxIntensity
-      this._colorize.max = 1
-      this._fullSplatNeeded = true
-    } else {
-      this._colorize.max = this._maxIntensity
-    }
+    const weightScale = accumulationWeightScale(
+      this._format,
+      this._renderSnapshotTotalWeight,
+      this._renderSnapshotMinWeight,
+      this._maxIntensity,
+    )
+    const scaleChanged = weightScale !== this._intensity.weightScale
+
+    this._intensity.weightScale = weightScale
+    this._colorize.max =
+      this._format === "rgba8unorm"
+        ? Math.min(1, this._maxIntensity * weightScale)
+        : this._maxIntensity * weightScale
+    if (scaleChanged) this._fullSplatNeeded = true
+  }
+
+  private _syncAccumulationEncoding(): void {
+    this._writeMaxIntensity(this._maxIntensity)
   }
 
   private _syncRadius(): boolean {
@@ -2176,6 +2601,8 @@ export class HeatmapLayer extends Container {
   }
 
   private _initTargets(renderer: Renderer): void {
+    const previousFormat = this._format
+
     this._format = detectAccumulationFormat(renderer)
     this._rt = this._createTarget()
     this._targetResizePending = false
@@ -2186,9 +2613,14 @@ export class HeatmapLayer extends Container {
     this._intensity.root.scale.set(this._resolutionScale)
     this._intensity.stagingRoot.scale.set(this._resolutionScale)
 
-    if (this._format === "rgba8unorm") {
-      this._applyMaxIntensity(this._maxIntensity)
-      if (this._options.maxIntensity === "auto") this._updateAutoMax()
+    const snapshotChanged = this._refreshAutoMaxSnapshotKey()
+
+    this._applyMaxIntensity(this._maxIntensity)
+    if (
+      this._options.maxIntensity === "auto" &&
+      (snapshotChanged || previousFormat !== this._format)
+    ) {
+      this._updateAutoMax()
     }
   }
 
@@ -2213,6 +2645,13 @@ export class HeatmapLayer extends Container {
     this._syncColorizeVisibility()
     this._intensity.root.scale.set(this._resolutionScale)
     this._intensity.stagingRoot.scale.set(this._resolutionScale)
+
+    if (
+      this._refreshAutoMaxSnapshotKey() &&
+      this._options.maxIntensity === "auto"
+    ) {
+      this._updateAutoMax()
+    }
 
     previousRt.destroy(true)
     previousRtBack?.destroy(true)

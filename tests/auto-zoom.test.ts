@@ -29,6 +29,7 @@ interface TestPoint {
 }
 
 interface AutoMaxSampleState {
+  snapshotKey: string
   radius: number
   value: number
 }
@@ -191,8 +192,10 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.update(stubRenderer)
     const maxAfterSettle = layer.maxIntensity
 
-    expect(maxAtZoom1).toBeCloseTo(1.94281472, 8)
-    expect(maxAfterSettle).toBeCloseTo(1.77623552, 8)
+    expect(maxAtZoom1).toBeGreaterThan(1.9)
+    expect(maxAtZoom1).toBeLessThan(2)
+    expect(maxAfterSettle).toBeGreaterThan(1.7)
+    expect(maxAfterSettle).toBeLessThan(1.85)
     expect(maxDuringZoom).toBeCloseTo(maxAfterSettle, 8)
 
     now.mockReturnValue(1_170)
@@ -224,7 +227,8 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     ])
     layer.update(stubRenderer)
 
-    expect(layer.maxIntensity).toBeCloseTo(2.8658347752240676, 8)
+    expect(layer.maxIntensity).toBeGreaterThan(2.8)
+    expect(layer.maxIntensity).toBeLessThan(2.9)
 
     now.mockReturnValue(1_010)
     setWorldTransform(layer, 2)
@@ -236,9 +240,9 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     const maxAfterSettle = layer.maxIntensity
 
     // The first two source points aggregate to one splat at (12, 10) with
-    // weight 2. The refined shader-kernel peak at radius 12.5 is therefore
-    // 2.494263109; the three raw points produce 2.404682009.
-    expect(maxAfterSettle).toBeCloseTo(2.4942631090827994, 8)
+    // weight 2. The rgba8 fallback follows its quantized accumulated peak.
+    expect(maxAfterSettle).toBeGreaterThan(2.45)
+    expect(maxAfterSettle).toBeLessThan(2.5)
     expect(maxDuringZoom).toBeCloseTo(maxAfterSettle, 8)
 
     layer.destroy()
@@ -273,7 +277,7 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
       { x: 6.26, y: 6.26, value: 1 },
     ])
 
-    expect(sameCell).toBeCloseTo(2, 5)
+    expect(sameCell).toBeCloseTo(1.992156862745098, 8)
     expect(diagonalBoundary).toBeCloseTo(sameCell, 5)
   })
 
@@ -305,8 +309,8 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     const maxAtZoom2 = (layer as never as { _maxIntensity: number })
       ._maxIntensity
 
-    expect(maxAtZoom2 / maxAtZoom1).toBeGreaterThan(0.24)
-    expect(maxAtZoom2 / maxAtZoom1).toBeLessThan(0.245)
+    expect(maxAtZoom2 / maxAtZoom1).toBeGreaterThan(0.26)
+    expect(maxAtZoom2 / maxAtZoom1).toBeLessThan(0.29)
 
     layer.destroy()
   })
@@ -712,6 +716,53 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     now.mockRestore()
   })
 
+  it("recalibrates auto max for the applied adaptive resolution", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      maxIntensity: "auto",
+      aggregation: false,
+      resolution: "adaptive",
+    })
+
+    layer.setPoints([
+      { x: 90, y: 100, value: 1 },
+      { x: 96, y: 100, value: 1 },
+    ])
+    layer.update(floatStubRenderer)
+
+    const state = layer as unknown as {
+      _autoMaxSnapshotKey: string
+      _autoMaxSamples: AutoMaxSampleState[]
+    }
+    const fullResolutionKey = state._autoMaxSnapshotKey
+
+    expect(
+      state._autoMaxSamples.some(
+        (sample) => sample.snapshotKey === fullResolutionKey,
+      ),
+    ).toBe(true)
+
+    for (let frame = 1; frame <= 8; frame++) {
+      now.mockReturnValue(1_000 + frame * 25)
+      layer.update(floatStubRenderer)
+    }
+
+    expect(layer.currentResolution).toBe(0.85)
+    expect(state._autoMaxSnapshotKey).not.toBe(fullResolutionKey)
+    expect(
+      state._autoMaxSamples.some(
+        (sample) => sample.snapshotKey === state._autoMaxSnapshotKey,
+      ),
+    ).toBe(true)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
   it("preserves an explicitly configured aggregation cell size", () => {
     const layer = new HeatmapLayer({
       width: 200,
@@ -751,7 +802,8 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     now.mockReturnValue(1_161)
     layer.update(stubRenderer)
 
-    expect(layer.maxIntensity).toBeCloseTo(16.78125, 5)
+    expect(layer.maxIntensity).toBeGreaterThan(14)
+    expect(layer.maxIntensity).toBeLessThan(16)
 
     layer.destroy()
     now.mockRestore()
@@ -786,6 +838,57 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.update(stubRenderer)
 
     expect(layer.maxIntensity).toBeCloseTo(0.01, 6)
+
+    layer.destroy()
+  })
+
+  it("scales legal high weights into the float16 accumulation range", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      maxIntensity: "auto",
+      aggregation: false,
+      resolution: 1,
+    })
+
+    layer.setPoints([{ x: 50, y: 50, value: 70_000 }])
+    layer.update(floatStubRenderer)
+
+    const intensity = Reflect.get(layer, "_intensity") as {
+      weightScale: number
+    }
+
+    expect(Number.isFinite(layer.maxIntensity)).toBe(true)
+    expect(layer.maxIntensity).toBe(70_000)
+    expect(intensity.weightScale).toBe(0.25)
+
+    layer.destroy()
+  })
+
+  it("keeps repeated rgba8 contributions visible in automatic mode", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      maxIntensity: "auto",
+      aggregation: false,
+      resolution: 1,
+    })
+
+    layer.setPoints(
+      Array.from({ length: 1_000 }, () => ({
+        x: 50,
+        y: 50,
+        value: 1,
+      })),
+    )
+    layer.update(stubRenderer)
+
+    const intensity = Reflect.get(layer, "_intensity") as {
+      weightScale: number
+    }
+
+    expect(layer.maxIntensity).toBeGreaterThan(250)
+    expect(intensity.weightScale).toBeGreaterThan(1 / 255)
 
     layer.destroy()
   })

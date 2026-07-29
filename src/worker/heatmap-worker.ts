@@ -2,10 +2,15 @@ import {
   aggregatePoints,
   aggregatePointsContinuous,
   createAggregationScratch,
+  estimateRenderedMaxIntensity,
 } from "../data/aggregate"
 
 import type { AggregationStats } from "../data/aggregate"
-import type { AggregateJob, AggregateResult } from "../data/worker/protocol"
+import type {
+  AggregateJob,
+  AggregateResult,
+  AutoMaxCalibrationResult,
+} from "../data/worker/protocol"
 
 interface WorkerScope {
   addEventListener(
@@ -69,14 +74,68 @@ if (scope) {
       }
     }
 
+    const calibration: AutoMaxCalibrationResult | null = job.calibration
+      ? {
+          ...job.calibration,
+          floor: maxWeight(out, count),
+          ceiling: totalWeight(out, count),
+          minWeight: minWeight(out, count),
+          samples: job.calibration.radii.map((radius) => ({
+            radius,
+            value: estimateRenderedMaxIntensity(
+              out,
+              count,
+              radius,
+              scratch,
+              { width: job.width, height: job.height },
+              job.calibration!.format,
+              job.calibration!.resolutionScale,
+            ),
+          })),
+        }
+      : null
+
     const result: AggregateResult = {
       type: "result",
       id: job.id,
       buffer: job.buffer,
       count,
       stats,
+      calibration,
     }
 
     scope.postMessage(result, [job.buffer])
   })
+}
+
+function maxWeight(data: Float32Array, count: number): number {
+  let result = 0
+
+  for (let offset = 2; offset < count * 3; offset += 3) {
+    result = Math.max(result, data[offset]!)
+  }
+
+  return result
+}
+
+function totalWeight(data: Float32Array, count: number): number {
+  let result = 0
+
+  for (let offset = 2; offset < count * 3; offset += 3) {
+    result += data[offset]!
+  }
+
+  return result
+}
+
+function minWeight(data: Float32Array, count: number): number {
+  let result = Number.POSITIVE_INFINITY
+
+  for (let offset = 2; offset < count * 3; offset += 3) {
+    const weight = data[offset]!
+
+    if (weight > 0) result = Math.min(result, weight)
+  }
+
+  return Number.isFinite(result) ? result : 0
 }

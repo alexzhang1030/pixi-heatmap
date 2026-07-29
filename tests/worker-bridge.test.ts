@@ -62,6 +62,7 @@ class FakeWorker {
         buffer: job.buffer,
         count: job.count,
         stats: rawStats(job.count),
+        calibration: null,
       },
     } as MessageEvent<AggregateResult>)
   }
@@ -86,6 +87,7 @@ function makeJob(
     minimumRawMix: 0,
     width: 100,
     height: 100,
+    calibration: null,
     kind: "full",
     start: 0,
     end,

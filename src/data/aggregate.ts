@@ -29,7 +29,8 @@ export interface AggregationBounds {
   minY?: number
 }
 
-export type IntensityEstimatePrecision = "float32" | "float16"
+export type IntensityEstimatePrecision = "float32" | "float16" | "unorm8"
+export type AccumulationEstimateFormat = "rgba16float" | "rgba8unorm"
 
 export interface AggregationStats {
   effectiveStrategy: "raw" | "centroid" | "grid" | "blend"
@@ -54,6 +55,27 @@ const MAX_DENSE_CELLS = 4 * 1024 * 1024
 const MAX_DENSE_CELLS_PER_POINT = 24
 const CONTINUOUS_RAW_BLEND_START = 0.75
 const CONTINUOUS_COMPONENT_EPSILON = 0.01
+const FLOAT16_SAFE_ACCUMULATION = 32_752
+const UNORM8_VISIBLE_STEP = 1.01 / 255
+
+export function accumulationWeightScale(
+  format: AccumulationEstimateFormat,
+  totalWeight: number,
+  minWeight: number,
+  maxIntensity: number,
+): number {
+  if (format === "rgba16float") {
+    if (totalWeight <= FLOAT16_SAFE_ACCUMULATION) return 1
+
+    return 2 ** Math.floor(Math.log2(FLOAT16_SAFE_ACCUMULATION / totalWeight))
+  }
+
+  const domainScale = 1 / Math.max(1e-6, maxIntensity)
+  const contributionScale =
+    minWeight > 0 ? UNORM8_VISIBLE_STEP / minWeight : domainScale
+
+  return Math.max(domainScale, contributionScale)
+}
 
 function nextPowerOfTwo(value: number): number {
   const target = Math.max(1, Math.ceil(value))
@@ -409,10 +431,14 @@ export function aggregatePointsContinuous(
 
       if (weight === 0) continue
       const outputOffset = (gridNodeCount + rawIndex) * 3
+      const outputWeight = weight * rawMix
 
       out[outputOffset] = data[inputOffset]!
       out[outputOffset + 1] = data[inputOffset + 1]!
-      out[outputOffset + 2] = weight * rawMix
+      out[outputOffset + 2] = assertFiniteAggregationValue(
+        outputWeight,
+        "continuous weight",
+      )
       rawIndex--
     }
   }
@@ -442,9 +468,18 @@ export function aggregatePointsContinuous(
       cellY = scratch.cellY[hashOrGridIndex]!
     }
 
-    out[offset] = (cellX + 0.5) * cellSize
-    out[offset + 1] = (cellY + 0.5) * cellSize
-    out[offset + 2] = weight * gridMix
+    out[offset] = assertFiniteAggregationValue(
+      (cellX + 0.5) * cellSize,
+      "continuous x",
+    )
+    out[offset + 1] = assertFiniteAggregationValue(
+      (cellY + 0.5) * cellSize,
+      "continuous y",
+    )
+    out[offset + 2] = assertFiniteAggregationValue(
+      weight * gridMix,
+      "continuous weight",
+    )
     outputIndex++
   }
 
@@ -455,10 +490,14 @@ export function aggregatePointsContinuous(
 
       if (weight === 0) continue
       const outputOffset = outputIndex * 3
+      const outputWeight = weight * rawMix
 
       out[outputOffset] = data[inputOffset]!
       out[outputOffset + 1] = data[inputOffset + 1]!
-      out[outputOffset + 2] = weight * rawMix
+      out[outputOffset + 2] = assertFiniteAggregationValue(
+        outputWeight,
+        "continuous weight",
+      )
       outputIndex++
     }
   }
@@ -584,7 +623,10 @@ function addDenseContinuousWeight(
     return gridNodeCount + 1
   }
 
-  scratch.denseSum[index] = scratch.denseSum[index]! + contribution
+  scratch.denseSum[index] = assertFiniteAggregationValue(
+    scratch.denseSum[index]! + contribution,
+    "continuous weight",
+  )
 
   return gridNodeCount
 }
@@ -677,6 +719,16 @@ function ensureContinuousCapacity(
 
 function sharesBackingStart(data: Float32Array, out: Float32Array): boolean {
   return data.buffer === out.buffer && data.byteOffset === out.byteOffset
+}
+
+function assertFiniteAggregationValue(value: number, label: string): number {
+  const encoded = Math.fround(value)
+
+  if (!Number.isFinite(encoded)) {
+    throw new RangeError(`${label} exceeds Float32 range`)
+  }
+
+  return encoded
 }
 
 function pointsFitDenseLayout(
@@ -897,6 +949,7 @@ export function estimateMaxIntensity(
   bounds?: AggregationBounds,
   precision: IntensityEstimatePrecision = "float32",
   resolutionScale = 1,
+  weightScale = 1,
 ): number {
   if (count === 0) return 1
 
@@ -922,6 +975,74 @@ export function estimateMaxIntensity(
     data,
     count,
     safeResolutionScale,
+    Math.max(Number.MIN_VALUE, weightScale),
+  )
+}
+
+export function estimateRenderedMaxIntensity(
+  data: Float32Array,
+  count: number,
+  radius: number,
+  scratch: AggregationScratch,
+  bounds: AggregationBounds | undefined,
+  format: AccumulationEstimateFormat,
+  resolutionScale = 1,
+): number {
+  let totalWeight = 0
+  let minWeight = Number.POSITIVE_INFINITY
+
+  for (let offset = 2; offset < count * 3; offset += 3) {
+    const weight = data[offset]!
+
+    if (weight <= 0) continue
+    totalWeight += weight
+    minWeight = Math.min(minWeight, weight)
+  }
+  if (!Number.isFinite(minWeight)) minWeight = 0
+
+  if (format === "rgba16float") {
+    const weightScale = accumulationWeightScale(
+      format,
+      totalWeight,
+      minWeight,
+      Math.max(1e-6, totalWeight),
+    )
+
+    return estimateMaxIntensity(
+      data,
+      count,
+      radius,
+      scratch,
+      bounds,
+      "float16",
+      resolutionScale,
+      weightScale,
+    )
+  }
+
+  const mathematicalPeak = estimateMaxIntensity(
+    data,
+    count,
+    radius,
+    scratch,
+    bounds,
+  )
+  const weightScale = accumulationWeightScale(
+    format,
+    totalWeight,
+    minWeight,
+    mathematicalPeak,
+  )
+
+  return estimateMaxIntensity(
+    data,
+    count,
+    radius,
+    scratch,
+    bounds,
+    "unorm8",
+    resolutionScale,
+    weightScale,
   )
 }
 
@@ -946,6 +1067,7 @@ function estimateCentroidPeak(
   sourceData: Float32Array,
   sourceCount: number,
   resolutionScale: number,
+  weightScale: number,
 ): number {
   ensureScratchCapacity(scratch, count)
   ensureEstimateCapacity(scratch, count)
@@ -987,7 +1109,7 @@ function estimateCentroidPeak(
 
   let candidateCount = 0
   let max = 0
-  let float16Max = 0
+  let encodedMax = 0
 
   for (let pointIndex = 0; pointIndex < count; pointIndex++) {
     const offset = pointIndex * 3
@@ -1059,22 +1181,28 @@ function estimateCentroidPeak(
     )
 
     if (density > max) max = density
-    if (precision === "float16") {
-      float16Max = Math.max(
-        float16Max,
-        sampleFloat16PixelNeighborhood(
+    if (precision !== "float32") {
+      const samplePixelNeighborhood =
+        precision === "float16"
+          ? sampleFloat16PixelNeighborhood
+          : sampleUnorm8PixelNeighborhood
+
+      encodedMax = Math.max(
+        encodedMax,
+        samplePixelNeighborhood(
           x,
           y,
           sourceData,
           sourceCount,
           radius,
           resolutionScale,
+          weightScale,
         ),
       )
     }
   }
 
-  return precision === "float16" ? float16Max : max
+  return precision === "float32" ? max : encodedMax
 }
 
 function sampleFloat16PixelNeighborhood(
@@ -1084,6 +1212,7 @@ function sampleFloat16PixelNeighborhood(
   count: number,
   radius: number,
   resolutionScale: number,
+  weightScale: number,
 ): number {
   const scaledX = x * resolutionScale - 0.5
   const scaledY = y * resolutionScale - 0.5
@@ -1102,6 +1231,7 @@ function sampleFloat16PixelNeighborhood(
         data,
         count,
         radius,
+        weightScale,
       )
 
       if (density > max) max = density
@@ -1124,6 +1254,7 @@ function sampleFloat16Density(
   data: Float32Array,
   count: number,
   radius: number,
+  weightScale: number,
 ): number {
   const inverseRadiusSquared = 1 / (radius * radius)
   let density = 0
@@ -1137,12 +1268,82 @@ function sampleFloat16Density(
     if (normalizedSquared >= 1) continue
 
     const kernel = 1 - normalizedSquared
-    const contribution = data[offset + 2]! * kernel * kernel
+    const contribution = data[offset + 2]! * kernel * kernel * weightScale
 
     density = truncateFloat16(density + contribution)
   }
 
-  return density
+  return density / weightScale
+}
+
+function sampleUnorm8PixelNeighborhood(
+  x: number,
+  y: number,
+  data: Float32Array,
+  count: number,
+  radius: number,
+  resolutionScale: number,
+  weightScale: number,
+): number {
+  const scaledX = x * resolutionScale - 0.5
+  const scaledY = y * resolutionScale - 0.5
+  const baseX = Math.floor(scaledX)
+  const baseY = Math.floor(scaledY)
+  let max = 0
+
+  for (let offsetX = 0; offsetX <= 1; offsetX++) {
+    const sampleX = (baseX + offsetX + 0.5) / resolutionScale
+
+    for (let offsetY = 0; offsetY <= 1; offsetY++) {
+      const sampleY = (baseY + offsetY + 0.5) / resolutionScale
+      const density = sampleUnorm8Density(
+        sampleX,
+        sampleY,
+        data,
+        count,
+        radius,
+        weightScale,
+      )
+
+      if (density > max) max = density
+    }
+  }
+
+  return max
+}
+
+function sampleUnorm8Density(
+  x: number,
+  y: number,
+  data: Float32Array,
+  count: number,
+  radius: number,
+  weightScale: number,
+): number {
+  const inverseRadiusSquared = 1 / (radius * radius)
+  let density = 0
+
+  for (let pointIndex = 0; pointIndex < count; pointIndex++) {
+    const offset = pointIndex * 3
+    const dx = x - data[offset]!
+    const dy = y - data[offset + 1]!
+    const normalizedSquared = (dx * dx + dy * dy) * inverseRadiusSquared
+
+    if (normalizedSquared >= 1) continue
+
+    const kernel = 1 - normalizedSquared
+    const contribution = data[offset + 2]! * kernel * kernel * weightScale
+
+    density = quantizeUnorm8(density + contribution)
+  }
+
+  return density / weightScale
+}
+
+function quantizeUnorm8(value: number): number {
+  const clamped = Math.min(1, Math.max(0, value))
+
+  return Math.floor(clamped * 255 + 1e-12) / 255
 }
 
 function truncateFloat16(value: number): number {

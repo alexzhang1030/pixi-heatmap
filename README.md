@@ -89,7 +89,7 @@ heatmap.rotateTo(0);
 | `minZoom` | `number` | unset | Lower bound for effective kernel compensation and radius-derived aggregation. |
 | `maxZoom` | `number` | unset | Upper bound for effective kernel compensation and radius-derived aggregation. |
 | `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
-| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates cached, accumulation-format-aware kernel peaks across radius, applies physical bounds, and eases refined corrections on float targets through CPU-only estimation. |
+| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates snapshot-keyed, accumulation-format-aware kernel peaks across radius; full aggregation workers return the five calibration samples with their result. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Keep up to 12,000 active radius-following points as direct raw splats, blend gradually through 20,000 points, then use a continuous bilinear grid with sparse outlier support. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
@@ -107,6 +107,7 @@ Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1). C
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 `minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.
 Automatic kernel compensation assumes uniform display scaling, including rotation. With non-uniform scale or skew, compensation follows the transformed local x-axis magnitude.
+Float16 targets apply a power-of-two accumulation scale for legal high weights. The rgba8 fallback applies per-add quantization-aware scaling and represents high dynamic ranges as a saturated degraded field.
 
 ## TypeScript compatibility
 
