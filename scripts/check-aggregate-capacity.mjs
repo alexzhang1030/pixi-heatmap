@@ -93,7 +93,6 @@ try {
       ?.scrollIntoView({ block: "center", behavior: "instant" }),
   )
   await page.waitForFunction(() => globalThis.__aggregateCapacity?.heatmap)
-  await page.evaluate(() => globalThis.__capacity?.app.ticker.stop())
 
   if (backend === "webgpu") {
     await page.evaluate(() => {

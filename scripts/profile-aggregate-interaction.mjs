@@ -90,12 +90,14 @@ try {
       .querySelector("#capacity")
       ?.scrollIntoView({ block: "center", behavior: "instant" }),
   )
-  await page.waitForFunction(() => globalThis.__capacity?.heatmap)
+  await page.waitForFunction(() => globalThis.__aggregateCapacity?.heatmap)
 
   if (backend === "webgpu") {
     await page.evaluate(() => {
       const button = [
-        ...document.querySelectorAll('[data-testid="capacity-backend"] button'),
+        ...document.querySelectorAll(
+          '[data-testid="aggregate-backend"] button',
+        ),
       ].find(
         (candidate) => candidate.textContent?.trim().toLowerCase() === "webgpu",
       )
@@ -105,8 +107,8 @@ try {
     })
     await page.waitForFunction(
       () =>
-        globalThis.__capacity?.requestedBackend === "webgpu" &&
-        globalThis.__capacity?.backend === "webgpu",
+        globalThis.__aggregateCapacity?.requestedBackend === "webgpu" &&
+        globalThis.__aggregateCapacity?.backend === "webgpu",
       { timeout: 60_000 },
     )
   }
@@ -127,10 +129,11 @@ try {
       const CLUSTER_Y = [0.5, 0.28, 0.66, 0.34, 0.7, 0.42, 0.8, 0.2]
       const CLUSTER_RADIUS_X = [64, 82, 56, 76, 68, 54, 46, 48]
       const CLUSTER_RADIUS_Y = [42, 36, 58, 44, 54, 40, 34, 32]
-      const hook = globalThis.__capacity
+      const hook = globalThis.__aggregateCapacity
       const { app } = hook
       const renderer = app.renderer
 
+      hook.stop()
       app.ticker.stop()
       for (const child of app.stage.children) child.renderable = false
 

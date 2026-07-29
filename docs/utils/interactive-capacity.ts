@@ -1,13 +1,9 @@
 export const CAPACITY_WORLD_WIDTH = 720
 export const CAPACITY_WORLD_HEIGHT = 380
 export const CAPACITY_RADIUS = 8
-export const CAPACITY_BATCH_SIZE = 250_000
 export const AGGREGATE_CAPACITY_BATCH_SIZE = 500_000
 export const AGGREGATE_CAPACITY_TARGETS = [
   1_000_000, 100_000_000, 1_000_000_000,
-] as const
-export const CAPACITY_TARGETS = [
-  100_000, 250_000, 500_000, 1_000_000, 2_000_000, 4_000_000,
 ] as const
 
 const CLUSTER_X = [0.5, 0.22, 0.34, 0.46, 0.62, 0.76, 0.35, 0.68]
@@ -102,46 +98,6 @@ export async function measureNativeFrameMs(
   }
 
   return percentile(intervals.slice(6), 0.5)
-}
-
-/**
- * Writes deterministic, value-1 records into one reusable interleaved batch.
- * `sourceStart` keeps chunked static preparation identical to one full fill.
- */
-export function fillCapacityPoints(
-  output: Float32Array,
-  count: number,
-  sourceStart: number,
-  frame: number,
-): number {
-  const startedAt = performance.now()
-  const motionX = Math.sin(frame * 0.017) * 28
-  const motionY = Math.cos(frame * 0.013) * 18
-
-  for (let localIndex = 0; localIndex < count; localIndex++) {
-    const sourceIndex = sourceStart + localIndex
-    const cluster = sourceIndex & 7
-    const xHash = Math.imul(sourceIndex ^ 0x9e3779b9, 1_597_334_677) >>> 0
-    const yHash = Math.imul(sourceIndex ^ 0x85ebca6b, 3_812_015_801) >>> 0
-    const xTriangle =
-      ((xHash & 0xffff) + ((xHash >>> 16) & 0xffff)) / 65_535 - 1
-    const yTriangle =
-      ((yHash & 0xffff) + ((yHash >>> 16) & 0xffff)) / 65_535 - 1
-    const direction = (cluster & 1) === 0 ? 1 : -1
-    const outputIndex = localIndex * 3
-
-    output[outputIndex] =
-      CAPACITY_WORLD_WIDTH * CLUSTER_X[cluster]! +
-      xTriangle * CLUSTER_RADIUS_X[cluster]! +
-      motionX * direction
-    output[outputIndex + 1] =
-      CAPACITY_WORLD_HEIGHT * CLUSTER_Y[cluster]! +
-      yTriangle * CLUSTER_RADIUS_Y[cluster]! +
-      motionY * -direction
-    output[outputIndex + 2] = 1
-  }
-
-  return performance.now() - startedAt
 }
 
 /**

@@ -46,8 +46,7 @@ All notable changes to this project are documented here.
 - Both Interaction driver source blocks now enable Twoslash type hovers, with browser coverage for the active pixi-viewport block.
 - The Interaction example starts from the public default gradient and provides live color-stop editing, OKLCH-based random palettes, and one-click default restoration.
 - The Interaction heatmap and both camera drivers now share the complete `0.6×` through `80×` fit-scale range, with a one-way maximum-zoom settlement regression.
-- The Interactive capacity benchmark now uses actual value-1 source records and direct GPU splats. Static and Dynamic workloads share continuous auto zoom/pan, manual camera controls, backend selection, exact count checks, frame percentiles, dropped-frame ratio, and phase timings.
-- A second aggregate-scale probe feeds every value-1 record through `addPoints()`, exposes 1M, 100M, and 1B live targets, and reports preparation throughput, ETA, retained nodes, and post-build camera performance.
+- The Aggregate capacity benchmark feeds every value-1 record through `addPoints()`, exposes 1M, 100M, and 1B live targets, and reports preparation throughput, ETA, retained nodes, and post-build camera performance.
 - Repeatable CLI profilers cover up to 16M direct splats and 1B actual aggregate records.
 - WebGPU demos now request a high-performance adapter with all supported float32 features through one shared initializer; the capacity benchmark exposes the actual renderer, paints a populated first frame before visibility throttling, and recovers through a visible WebGL fallback.
 - Playground, Real-world data, and Earth examples and their dedicated assets and probes have been removed.

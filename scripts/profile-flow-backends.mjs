@@ -40,14 +40,16 @@ try {
       .querySelector("#capacity")
       ?.scrollIntoView({ block: "center", behavior: "instant" }),
   )
-  await page.waitForFunction(() => globalThis.__capacity?.heatmap, {
+  await page.waitForFunction(() => globalThis.__aggregateCapacity?.heatmap, {
     timeout: 60_000,
   })
 
   if (backend === "webgpu") {
     await page.evaluate(() => {
       const buttons = [
-        ...document.querySelectorAll('[data-testid="capacity-backend"] button'),
+        ...document.querySelectorAll(
+          '[data-testid="aggregate-backend"] button',
+        ),
       ]
       const button = buttons.find(
         (candidate) => candidate.textContent?.trim().toLowerCase() === "webgpu",
@@ -57,14 +59,14 @@ try {
       button.click()
     })
     await page.waitForFunction(
-      () => globalThis.__capacity?.backend === "webgpu",
+      () => globalThis.__aggregateCapacity?.backend === "webgpu",
       { timeout: 60_000 },
     )
   }
 
   const report = await page.evaluate(
     async ({ sampleCount, pointCount, mode }) => {
-      const hook = globalThis.__capacity
+      const hook = globalThis.__aggregateCapacity
       const { app } = hook
       const renderer = app.renderer
       const source = new Float32Array(pointCount * 3)
@@ -135,6 +137,7 @@ try {
         }
       }
 
+      hook.stop()
       app.ticker.stop()
       hook.heatmap.renderable = false
       app.stage.addChild(heatmap)

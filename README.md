@@ -151,7 +151,7 @@ The WebGPU target-format integration is validated with PixiJS 8.19. Runtime star
 
 The Interaction demo offers Manual and pixi-viewport camera drivers over the same 149,994-point NYC source. Both use `optimization: 'auto'`, the public default gradient, live color-stop editing, and random palette generation. The bounded camera selects the exact high-precision direct path with a fixed accumulation resolution, preserving density detail across rapid zoom reversals.
 
-The Interactive capacity section has two actual-record probes. Direct mode keeps one value-1 source record and one GPU splat per point; Static uses bulk `addPoints()` batches and Dynamic replaces the complete source through `setRaw()` each frame. Aggregate scale feeds every value-1 record through `addPoints()` and folds its contribution into a fixed 2 px Cloud-in-Cell grid. Both probes continuously sweep 0.6×–6× zoom while panning and report native refresh, frame p95/p99, dropped-frame ratio, preparation, ingestion, and layer update separately.
+The Aggregate capacity benchmark feeds every value-1 record through `addPoints()` and folds its contribution into a fixed 2 px Cloud-in-Cell grid. It continuously sweeps 0.6×–6× zoom while panning and reports native refresh, frame p95/p99, dropped-frame ratio, preparation, ingestion, and layer update separately. The CLI direct profiler retains one source record and one GPU splat per point for raw-path capacity regression.
 
 On the reference M1 Pro at 120 Hz, the corrected 8 px direct probe measures a 500k Static WebGL envelope, a 300k Static WebGPU envelope, and a 300k Dynamic envelope on both backends. One million direct splats reach about 24 ms p95 during mixed zoom/pan. The aggregate probe processes 100M actual records in 2.07–2.40 s and 1B actual records in 20.54–23.32 s, retains 69,504 GPU nodes in 3.84 MiB, and measures zero dropped interaction frames on both backends.
 
@@ -159,7 +159,7 @@ At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0
 
 ## Docs
 
-The `docs/` workspace is a Nuxt 4.5 SSR site centered on the live Interaction drivers, focused Manual and pixi-viewport source examples, the direct and aggregate Interactive capacity probes, and the public API:
+The `docs/` workspace is a Nuxt 4.5 SSR site centered on the live Interaction drivers, focused Manual and pixi-viewport source examples, the Aggregate capacity benchmark, and the public API:
 
 ```
 pnpm install
@@ -180,7 +180,6 @@ pnpm docs:check-interaction-drivers # Manual and pixi-viewport camera contracts
 pnpm docs:check-viewport-zoom-flicker # 150k pixi-viewport fast round-trip continuity
 pnpm docs:check-interaction-palette   # default, editable, random, and responsive palette controls
 pnpm docs:check-dynamic-range         # dominant hotspot keeps weak data visible on both backends
-pnpm docs:check-interactive-capacity  # actual-point static/dynamic camera contract on both backends
 pnpm docs:profile-interactive-capacity webgl 1000000 mixed 240 static balanced
 pnpm docs:profile-aggregate-interaction webgl 100000000 240 1000000 2
 pnpm docs:check-aggregate-interaction # actual aggregate records and mixed camera contract

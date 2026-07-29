@@ -168,5 +168,5 @@ The persistent-grid profiles remain ingestion and storage evidence. Direct capac
 - Keep capacity target labels tied to actual records processed by the public API.
 - Require direct benchmark source count and render splat count to equal the target.
 - Keep persistent storage memory bounded by dimensions and cell size.
-- Run Static and Dynamic browser contracts on WebGL and WebGPU after changes to input, buffers, accumulation, camera tracking, or benchmark code.
+- Run the direct CLI profiler and aggregate browser contract on WebGL and WebGPU after changes to input, buffers, accumulation, camera tracking, or benchmark code.
 - Re-run the interactive-capacity and persistent-grid profilers and record measured deltas before retaining another performance optimization.
