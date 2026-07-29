@@ -179,6 +179,8 @@ Eight-bit accumulation quantizes after each blend. A mathematical auto max of `1
 
 Retained `setPoints` and `setRaw` replacements bump source identity and aggregation generation. Synchronous per-frame aggregation uses `worker: false`, because a Worker result lands after the next replacement owns a new identity. Append streams use `addPoint` or `addPoints` and retain source identity.
 
+`setRawTrusted` serves high-frequency complete replacements from a reusable `Float32Array`. The caller guarantees finite Float32 coordinates, strictly positive finite Float32 weights, and exact positive-weight statistics. The layer borrows the array through rebuilds and adopts each mutation through a new trusted call. Retained storage with decay 0 keeps ingestion O(1); later validated writes detach into layer-owned storage.
+
 `pointStorage: "aggregate"` folds each typed batch into a fixed Cloud-in-Cell grid on the calling thread. Bounded append fields use `addPoints`; moving fields replace the grid through `setRaw`. The storage fixes width, height, and cell size for its lifetime, ignores out-of-bounds contributions, and requires a new layer for different dimensions.
 
 ## Capacity counters must describe executed records

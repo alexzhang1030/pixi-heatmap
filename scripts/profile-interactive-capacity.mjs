@@ -23,7 +23,7 @@ if (
 if (!["pan", "zoom", "mixed"].includes(motion)) {
   throw new Error(`unsupported motion: ${motion}`)
 }
-if (!["static", "dynamic"].includes(dataMode)) {
+if (!["static", "dynamic", "dynamic-trusted"].includes(dataMode)) {
   throw new Error(`unsupported data mode: ${dataMode}`)
 }
 if (!["balanced", "high"].includes(precision)) {
@@ -163,9 +163,20 @@ try {
         accumulationPrecision,
         resolution: 1,
       })
+      const trustedStatistics = {
+        count,
+        totalWeight: count,
+        minWeight: 1,
+        maxWeight: 1,
+        geometricMeanWeight: 1,
+      }
       const ingestionStartedAt = performance.now()
 
-      heatmap.setRaw(source, count)
+      if (sourceMode === "dynamic-trusted") {
+        heatmap.setRawTrusted(source, trustedStatistics)
+      } else {
+        heatmap.setRaw(source, count)
+      }
       const ingestionMs = performance.now() - ingestionStartedAt
 
       scene.addChild(heatmap)
@@ -241,7 +252,7 @@ try {
         let generationMs = 0
         let ingestionMs = 0
 
-        if (sourceMode === "dynamic") {
+        if (sourceMode !== "static") {
           const generationStartedAt = performance.now()
           const xStep = (frame & 1) === 0 ? 0.35 : -0.2
           const yStep = (frame & 2) === 0 ? 0.18 : -0.12
@@ -262,7 +273,11 @@ try {
 
           const ingestionStartedAt = performance.now()
 
-          heatmap.setRaw(source, count)
+          if (sourceMode === "dynamic-trusted") {
+            heatmap.setRawTrusted(source, trustedStatistics)
+          } else {
+            heatmap.setRaw(source, count)
+          }
           ingestionMs = performance.now() - ingestionStartedAt
         }
 
@@ -337,6 +352,11 @@ try {
   const work = summarize(report.workTimes)
   const generation = summarize(report.generationTimes)
   const ingestion = summarize(report.ingestionTimes)
+  const ingestionAndUpdate = summarize(
+    report.ingestionTimes.map(
+      (value, index) => value + report.updateTimes[index],
+    ),
+  )
   const dropThreshold = baseline.median * 1.5
   const droppedFrames = report.frameIntervals.filter(
     (value) => value > dropThreshold,
@@ -365,6 +385,7 @@ try {
     mainThreadWorkMs: work,
     sourceMutationMs: generation,
     ingestionPerFrameMs: ingestion,
+    ingestionAndUpdateMs: ingestionAndUpdate,
     webgpuUploadStats: report.webgpuUploadStats,
     droppedFrames,
     droppedFrameRatio,

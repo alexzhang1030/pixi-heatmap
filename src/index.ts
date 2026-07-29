@@ -33,4 +33,5 @@ export type {
   HeatmapPoint,
   HeatmapPointStorage,
   HeatmapToneMapping,
+  HeatmapTrustedRawOptions,
 } from "./types"

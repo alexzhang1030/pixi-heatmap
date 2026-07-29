@@ -166,6 +166,45 @@ describe("HeatmapLayer lifecycle", () => {
     layer.destroy()
   })
 
+  it("renders repeated trusted replacements from one streaming buffer", () => {
+    const { renderer, renders } = createRecordingRenderer()
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+      maxIntensity: 10,
+      resolution: 1,
+    })
+    const points = new Float32Array([10, 10, 1])
+    const statistics = {
+      count: 1,
+      totalWeight: 1,
+      minWeight: 1,
+      maxWeight: 1,
+      geometricMeanWeight: 1,
+    }
+
+    layer.setRawTrusted(points, statistics)
+    layer.update(renderer)
+
+    points[0] = 30
+    points[1] = 40
+    layer.setRawTrusted(points, statistics)
+    layer.update(renderer)
+
+    expect(renders).toHaveLength(2)
+    expect(renders.at(-1)?.clear).toBe(true)
+    expect(activeSplatInstances(renders.at(-1)!)).toBe(1)
+
+    const store = Reflect.get(layer, "_store") as {
+      data: Float32Array
+    }
+
+    expect(store.data).toBe(points)
+    expect(Array.from(store.data.subarray(0, 3))).toEqual([30, 40, 1])
+    layer.destroy()
+  })
+
   it("defers direct append master uploads until a full rebuild", () => {
     const layer = new HeatmapLayer({
       width: 100,

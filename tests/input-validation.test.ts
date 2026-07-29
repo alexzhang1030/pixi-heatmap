@@ -80,6 +80,63 @@ describe("HeatmapLayer point validation", () => {
     layer.destroy()
   })
 
+  it("adopts trusted retained snapshots with O(1) metadata checks", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+    })
+    const points = new Float32Array([10, 20, 2, 30, 40, 8])
+
+    layer.setRawTrusted(points, {
+      count: 2,
+      totalWeight: 10,
+      minWeight: 2,
+      maxWeight: 8,
+      geometricMeanWeight: 4,
+    })
+
+    const store = Reflect.get(layer, "_store") as {
+      data: Float32Array
+    }
+
+    expect(store.data).toBe(points)
+    expect(layer.pointCount).toBe(2)
+    expect(layer.totalWeight).toBe(10)
+
+    layer.destroy()
+  })
+
+  it("requires retained storage with decay zero for trusted snapshots", () => {
+    const options = {
+      count: 1,
+      totalWeight: 1,
+      minWeight: 1,
+      maxWeight: 1,
+      geometricMeanWeight: 1,
+    }
+    const aggregate = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      pointStorage: "aggregate",
+    })
+    const decaying = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      decay: 0.1,
+    })
+
+    expect(() =>
+      aggregate.setRawTrusted(new Float32Array([10, 20, 1]), options),
+    ).toThrow(/pointStorage 'retained'/)
+    expect(() =>
+      decaying.setRawTrusted(new Float32Array([10, 20, 1]), options),
+    ).toThrow(/decay 0/)
+
+    aggregate.destroy()
+    decaying.destroy()
+  })
+
   it("preserves the current store when replacement validation fails", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 

@@ -64,6 +64,42 @@ app.ticker.add(() => {
 });
 ```
 
+Million-record streaming replacements can reuse one validated unit-weight
+buffer with O(1) ingestion:
+
+```ts
+const heatmap = new HeatmapLayer({
+  width: 800,
+  height: 600,
+  radius: 8,
+  aggregation: false,
+  worker: false,
+  maxIntensity: 512,
+  toneMapping: 'adaptive',
+  resolution: 1,
+});
+const count = 1_000_000;
+const points = new Float32Array(count * 3);
+
+for (let index = 0; index < count; index++) {
+  points[index * 3 + 2] = 1;
+}
+
+const statistics = {
+  count,
+  totalWeight: count,
+  minWeight: 1,
+  maxWeight: 1,
+  geometricMeanWeight: 1,
+};
+
+app.ticker.add(() => {
+  updateCoordinates(points);
+  heatmap.setRawTrusted(points, statistics);
+  heatmap.update(app.renderer);
+});
+```
+
 Bounded-memory aggregate fields:
 
 ```ts
@@ -123,15 +159,15 @@ heatmap.rotateTo(0);
 
 ### Methods
 
-`setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `addPoints(pointsOrInterleavedFloat32, count?)` · `clear()` · `moveTo(x, y)` · `moveBy(dx, dy)` · `zoomTo(scale, anchorX?, anchorY?)` · `zoomBy(factor, anchorX?, anchorY?)` · `rotateTo(radians, anchorX?, anchorY?)` · `rotateBy(delta, anchorX?, anchorY?)` · `setOpacity(opacity)` · `setZoom(zoom)` (kernel compensation) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
+`setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `setRawTrusted(interleavedFloat32, statistics)` · `addPoint(point)` · `addPoints(pointsOrInterleavedFloat32, count?)` · `clear()` · `moveTo(x, y)` · `moveBy(dx, dy)` · `zoomTo(scale, anchorX?, anchorY?)` · `zoomBy(factor, anchorX?, anchorY?)` · `rotateTo(radians, anchorX?, anchorY?)` · `rotateBy(delta, anchorX?, anchorY?)` · `setOpacity(opacity)` · `setZoom(zoom)` (kernel compensation) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
 
 `optimizationProfile` reports the current effective mode, heuristic strategy, precision request, normalization mode, tone-mapping mode and exponent, aggregation choice, resolution policy, and Worker policy.
 `pointCount`, `totalWeight`, `renderPointCount`, and `aggregateStorageBytes` report accepted representatives, summed contribution weight, retained GPU splats, and aggregate CPU storage.
 
-The current auto heuristic selects `wide-range-quality` for a bounded zoom span of at least 8×, up to 160,000 active points, and a desktop-sized instance chunk. This profile uses direct splats and fixed full resolution. Other sources select `adaptive-throughput`, which uses radius-following aggregation and adaptive resolution. Auto tone mapping compares the rendered peak with the geometric mean of positive source weights, then applies a monotonic power curve from a 16× soft start. `setPoints()` and `setRaw()` refresh the decision; append streams retain one profile for their source lifetime.
+The current auto heuristic selects `wide-range-quality` for a bounded zoom span of at least 8×, up to 160,000 active points, and a desktop-sized instance chunk. This profile uses direct splats and fixed full resolution. Other sources select `adaptive-throughput`, which uses radius-following aggregation and adaptive resolution. Auto tone mapping compares the rendered peak with the geometric mean of positive source weights, then applies a monotonic power curve from a 16× soft start. `setPoints()`, `setRaw()`, and `setRawTrusted()` refresh the decision; append streams retain one profile for their source lifetime.
 
 Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1). Coordinates and values must remain finite after Float32 encoding, values are non-negative, and zero-value records are discarded.
-`setRaw` accepts allocation-light interleaved `(x, y, weight)` triples with the same constraints.
+`setRaw` validates and copies interleaved `(x, y, weight)` triples with the same constraints. `setRawTrusted` borrows a complete-triple `Float32Array`, trusts strictly positive records plus exact precomputed weight statistics, and performs O(1) ingestion. The trusted path uses `pointStorage: 'retained'` with `decay: 0`; treat its array as layer-owned between calls and apply each mutation immediately before the next call.
 Aggregate point storage fixes the layer dimensions and ignores contributions outside those bounds; create a new layer when the dimensions change.
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 `minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.
@@ -153,9 +189,9 @@ The Interaction demo offers Manual and pixi-viewport camera drivers over the sam
 
 The Aggregate capacity benchmark feeds every value-1 record through `addPoints()` and folds its contribution into a fixed 2 px Cloud-in-Cell grid. It continuously sweeps 0.6×–6× zoom while panning and reports native refresh, frame p95/p99, dropped-frame ratio, preparation, ingestion, and layer update separately. The CLI direct profiler retains one source record and one GPU splat per point for raw-path capacity regression.
 
-On the reference M1 Pro at 120 Hz, the corrected 8 px direct probe measures a 500k Static WebGL envelope, a 300k Static WebGPU envelope, and a 300k Dynamic envelope on both backends. One million direct splats reach about 24 ms p95 during mixed zoom/pan. The aggregate probe processes 100M actual records in 2.07–2.40 s and 1B actual records in 20.54–23.32 s, retains 69,504 GPU nodes in 3.84 MiB, and measures zero dropped interaction frames on both backends.
+On the reference M1 Pro at 120 Hz, the corrected 8 px direct probe measures a 500k Static WebGL envelope, a 300k Static WebGPU envelope, and a 300k validated Dynamic envelope on both backends. The WebGPU trusted one-million replacement path measures 0.00 ms median / 0.10 ms p95 ingestion and 0.60 ms median / 1.00 ms p95 for ingestion plus layer update. Source-coordinate mutation adds about 1.90 ms median, and one million accumulation splats reach about 25 ms frame p95 during mixed zoom/pan. The aggregate probe processes 100M actual records in 2.07–2.40 s and 1B actual records in 20.54–23.32 s, retains 69,504 GPU nodes in 3.84 MiB, and measures zero dropped interaction frames on both backends.
 
-At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×; `rgba32float` uses twice those amounts. Retained point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata. Aggregate point storage retains a fixed grid sized by `width × height ÷ aggregationCellSize²`. The LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
+At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×; `rgba32float` uses twice those amounts. Validated retained point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata. Trusted retained snapshots reuse the caller's 12 B/point source and keep decay-age storage at base capacity. Aggregate point storage retains a fixed grid sized by `width × height ÷ aggregationCellSize²`. The LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
 
 ## Docs
 

@@ -53,6 +53,7 @@ import type {
   HeatmapOptimizationProfile,
   HeatmapOptimizationStrategy,
   HeatmapPoint,
+  HeatmapTrustedRawOptions,
   ResolvedHeatmapLayerOptions,
 } from "./types"
 
@@ -461,22 +462,13 @@ export class HeatmapLayer extends Container {
     }
 
     this._store.setPoints(points, this._decayFrame)
-    this._syncToneMapping()
-    this._applyAutoOptimizationForReplacement()
-    this._sourceVersion++
-    this._resetAggregationSync()
-    this._fullSplatNeeded = true
-    if (this._store.count === 0) {
-      this._prepareEmptyField()
-    } else {
-      this._syncColorizeVisibility()
-    }
+    this._finishRetainedReplacement()
   }
 
   /**
-   * Replaces the dataset from interleaved `(x, y, weight)` triples. This is
-   * the allocation-light path for binary datasets and high-volume updates.
-   * Coordinates are finite and weights are finite and non-negative.
+   * Replaces the dataset from interleaved `(x, y, weight)` triples. This
+   * validated path copies the active finite coordinates and finite,
+   * non-negative weights into retained storage.
    */
   setRaw(
     points: Float32Array,
@@ -489,6 +481,37 @@ export class HeatmapLayer extends Container {
     }
 
     this._store.setRaw(points, count, this._decayFrame)
+    this._finishRetainedReplacement()
+  }
+
+  /**
+   * Replaces retained data by borrowing caller-validated interleaved triples.
+   * Ingestion performs O(1) structural checks and uses the supplied weight
+   * statistics. Every adopted record has finite Float32 coordinates and a
+   * strictly positive finite Float32 weight.
+   *
+   * Treat the array as layer-owned between calls. A streaming producer may
+   * mutate it immediately before the next `setRawTrusted()` call. This path
+   * requires retained point storage and decay 0.
+   */
+  setRawTrusted(
+    points: Float32Array,
+    options: HeatmapTrustedRawOptions,
+  ): void {
+    if (this._persistentGrid) {
+      throw new RangeError(
+        "setRawTrusted requires pointStorage 'retained'",
+      )
+    }
+    if (this._options.decay !== 0) {
+      throw new RangeError("setRawTrusted requires decay 0")
+    }
+
+    this._store.setRawTrusted(points, options)
+    this._finishRetainedReplacement()
+  }
+
+  private _finishRetainedReplacement(): void {
     this._syncToneMapping()
     this._applyAutoOptimizationForReplacement()
     this._sourceVersion++

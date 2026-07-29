@@ -424,6 +424,13 @@ export class PointStore {
   }
 
   clear(): void {
+    if (this._dataIsBorrowed) {
+      this.data = new Float32Array(
+        this._minimumCapacity * FLOATS_PER_POINT,
+      )
+      this._bornFrames = new Uint32Array(this._minimumCapacity)
+      this._dataIsBorrowed = false
+    }
     this.count = 0
     this._totalWeight = 0
     this._maxWeight = 0
@@ -643,9 +650,6 @@ export class PointStore {
     this._maxWeight = maxWeight
     this._logWeightSum =
       count > 0 ? Math.log(geometricMeanWeight) * count : 0
-    if (this._bornFrames.length < count) {
-      this._bornFrames = new Uint32Array(count)
-    }
     if (dirty && count > 0) {
       this._dirtyMin = 0
       this._dirtyMax = count - 1

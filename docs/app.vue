@@ -367,7 +367,11 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           </ApiEntry>
           <ApiEntry name="setRaw(points, count?)" type="(points: Float32Array, count?: number) => void">
             Replace the dataset from interleaved <code class="font-mono text-[13px]">(x, y, weight)</code>
-            triples using finite coordinates and finite, non-negative weights; this path keeps binary and streaming inputs allocation-light.
+            triples using finite coordinates and finite, non-negative weights; this path validates every record and copies the active triples into retained storage.
+          </ApiEntry>
+          <ApiEntry name="setRawTrusted(points, statistics)" type="(points: Float32Array, statistics: HeatmapTrustedRawOptions) => void">
+            Borrow caller-validated, strictly positive interleaved triples with exact precomputed weight statistics.
+            Retained point storage with decay 0 gives this streaming path O(1) ingestion.
           </ApiEntry>
           <ApiEntry name="addPoint(point)" type="(point: HeatmapPoint) => void">
             Append a single point without replacing the dataset.

@@ -93,6 +93,7 @@ describe("PointStore", () => {
   it("adopts trusted raw snapshots without scanning or copying", () => {
     const store = new PointStore(2)
     const raw = new Float32Array([7, 8, 2, 10, 11, 8])
+    const bornFrames = Reflect.get(store, "_bornFrames")
 
     store.setRawTrusted(raw, {
       count: 2,
@@ -110,6 +111,7 @@ describe("PointStore", () => {
     expect(store.geometricMeanWeight).toBe(4)
     expect(store.dirtyMin).toBe(0)
     expect(store.dirtyMax).toBe(1)
+    expect(Reflect.get(store, "_bornFrames")).toBe(bornFrames)
   })
 
   it("detaches a trusted snapshot before append writes", () => {
@@ -132,6 +134,24 @@ describe("PointStore", () => {
     expect(Array.from(store.data.subarray(0, 9))).toEqual([
       7, 8, 1, 10, 11, 1, 13, 14, 2,
     ])
+  })
+
+  it("releases borrowed snapshot storage on clear", () => {
+    const store = new PointStore(2)
+    const raw = new Float32Array(3_000)
+
+    store.setRawTrusted(raw, {
+      count: 1_000,
+      totalWeight: 1_000,
+      minWeight: 1,
+      maxWeight: 1,
+      geometricMeanWeight: 1,
+    })
+    store.clear()
+
+    expect(store.data).not.toBe(raw)
+    expect(store.capacity).toBe(2)
+    expect(store.count).toBe(0)
   })
 
   it("validates trusted snapshot structure and statistics", () => {

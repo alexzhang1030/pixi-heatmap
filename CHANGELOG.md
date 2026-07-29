@@ -9,6 +9,7 @@ All notable changes to this project are documented here.
 - Opt-in `optimization: "auto"` coordinates precision, normalization, tone mapping, aggregation, Worker use, and resolution while explicit option values remain authoritative.
 - Adaptive tone mapping lifts valid weak density under dominant hotspots and exposes its selected exponent through `optimizationProfile`.
 - Bulk `addPoints()` accepts object arrays and interleaved typed batches.
+- `setRawTrusted()` borrows caller-validated positive-weight snapshots with precomputed statistics for O(1) streaming ingestion.
 - `pointStorage: "aggregate"` folds append batches into a fixed Cloud-in-Cell field with bounded retained memory, plus public point, weight, render-node, and storage metrics.
 
 ### Changed
@@ -39,7 +40,8 @@ All notable changes to this project are documented here.
 - Aggregate ingestion validates and accumulates each batch in one source pass, reuses completed typed-array encoding checks, then merges occupied nodes into the persistent field. The million-record CPU median moves from about 63 ms to 17 ms in the persistent-grid benchmark fixture.
 - Desktop instance chunks now hold 1,048,576 splats, keeping one million direct points in one accumulation draw.
 - Typed replacement uses a native bulk copy for all-positive Float32 batches and skips unit-weight logarithms. The corrected 8 px reference probe reaches 300k dynamic points at native 120 Hz on WebGL and WebGPU.
-- WebGPU dirty ranges now upload through a four-slot mapped staging ring directly from the retained point source. The one-million-point replacement update moves from about 4.8 ms to 0.6 ms median, and a 180-frame dynamic probe completes every upload on the ring.
+- WebGPU dirty ranges now upload through a four-slot mapped staging ring directly from the retained point source. The one-million-point replacement update moves from about 4.8 ms to 0.6 ms median; repeated 180-frame probes keep 179–180 uploads on the ring with zero or one queue fallback.
+- The one-million-point WebGPU trusted replacement probe measures 0.00 ms median / 0.10 ms p95 ingestion and 0.60 ms median / 1.00 ms p95 for ingestion plus layer update.
 
 ### Documentation
 

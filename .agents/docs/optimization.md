@@ -166,9 +166,16 @@ The retained WebGPU path now bypasses Pixi's large `writeBuffer` call. A four-sl
 | Points | Layer update median | Layer update p95 | Ring uploads | Fallbacks | Full-frame p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 500k | 0.40 ms | 0.50–0.60 ms | 180 | 0 | 9.00–16.10 ms |
-| 1M | 0.50–0.60 ms | 0.80–0.90 ms | 180 | 0 | 17.20–23.30 ms |
+| 1M | 0.50–0.60 ms | 0.70–1.00 ms | 179–180 | 0–1 | 17.20–25.00 ms |
 
-The remaining 1M dynamic main-thread work measures 11.30–11.50 ms median and 12.30 ms p95, led by source mutation plus the validated `setRaw()` replacement. The full-frame result also includes accumulation raster work. Upload submission now sits inside the sub-millisecond budget as its own measured stage.
+`setRawTrusted()` borrows a reusable complete-triple source and accepts exact precomputed positive-weight statistics. The method updates source identity, tone mapping, optimization selection, and dirty coverage in O(1). The same 180-frame one-million-point WebGPU probe separates its input contracts:
+
+| Replacement input | Ingestion median | Ingestion p95 | Ingestion + update median | Ingestion + update p95 | Main-thread work median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| validated `setRaw()` | 8.90 ms | 9.40 ms | 9.60 ms | 10.30 ms | 11.60 ms |
+| trusted `setRawTrusted()` | 0.00 ms | 0.10 ms | 0.60 ms | 1.00 ms | 2.60 ms |
+
+The trusted result clears the 1.5 ms p95 library-ingestion-plus-update budget. Source mutation remains application work at 1.90 ms median / 2.10 ms p95 for two wrapped coordinate writes across every record. The full interaction frame still rasterizes one million accumulation splats and measures 25.00 ms p95. Three adjacent trusted runs completed all 180 uploads on the mapped ring; the final verification run completed 179 there and used one 12 MB queue fallback while retaining a 0.70 ms p95.
 
 The persistent-grid profiles remain ingestion and storage evidence. Direct capacity uses `scripts/profile-interactive-capacity.mjs`, actual value-1 records, exact source/splat equality, and native-refresh frame measurements. Aggregate-scale capacity uses `scripts/profile-aggregate-interaction.mjs`, actual unit-record loops, exact processed/source/weight equality, bounded retained nodes, and the same camera trace.
 
