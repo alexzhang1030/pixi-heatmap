@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { useTemplateRef } from 'vue'
+
 import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
 import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
-const host = ref<HTMLElement | null>(null)
+const host = useTemplateRef<HTMLElement>('host')
 const failed = ref(false)
 const interacted = ref(false)
 const worker = ref(true)

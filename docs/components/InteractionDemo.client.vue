@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { useElementSize, useMediaQuery } from '@vueuse/core'
+import { useElementSize, useMediaQuery, useTimeoutFn } from '@vueuse/core'
+import { useTemplateRef } from 'vue'
 import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
 import type { HeatmapPalette } from '~/utils/heatmap-palette'
 import {
@@ -43,8 +44,8 @@ function mercY(lat: number) {
   return EARTH_R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
 }
 
-const host = ref<HTMLElement | null>(null)
-const canvasHost = ref<HTMLElement | null>(null)
+const host = useTemplateRef<HTMLElement>('host')
+const canvasHost = useTemplateRef<HTMLElement>('canvasHost')
 const error = ref('')
 const loading = ref(true)
 
@@ -79,7 +80,6 @@ interface InteractionHandle {
 
 let interactionHandle: InteractionHandle | undefined
 let cleanup: (() => void) | undefined
-let rebuildTimer: ReturnType<typeof setTimeout> | undefined
 let rebuilding = false
 let pendingRebuild = false
 
@@ -576,10 +576,11 @@ async function rebuild() {
   }
 }
 
-function scheduleRebuild() {
-  clearTimeout(rebuildTimer)
-  rebuildTimer = setTimeout(() => void rebuild(), 200)
-}
+const { start: scheduleRebuild, stop: cancelRebuild } = useTimeoutFn(
+  () => void rebuild(),
+  200,
+  { immediate: false },
+)
 
 function rotateInteraction(delta: number) {
   interactionHandle?.rotate(delta)
@@ -618,7 +619,7 @@ watch(
 onMounted(() => void rebuild())
 
 onBeforeUnmount(() => {
-  clearTimeout(rebuildTimer)
+  cancelRebuild()
   cleanup?.()
 })
 </script>

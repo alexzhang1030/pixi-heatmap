@@ -26,11 +26,10 @@ const { data: html } = await useAsyncData(`code-${hashKey(props.code)}`, async (
 // The twoslash popup is pure-CSS hover and always opens downward; when the
 // hovered identifier sits near the block's bottom it covers the code below.
 // Measure on hover and flip the popup above the line when it doesn't fit.
-const root = ref<HTMLElement>()
-
 function onHover(event: MouseEvent) {
   const hover = (event.target as HTMLElement).closest?.('.twoslash-hover')
-  if (!hover || !root.value) return
+  const root = event.currentTarget as HTMLElement
+  if (!hover) return
   const popup = hover.querySelector<HTMLElement>('.twoslash-popup-container')
   if (!popup) return
   popup.classList.remove('twoslash-popup-above')
@@ -39,7 +38,7 @@ function onHover(event: MouseEvent) {
   // Reading rects forces layout with the hover styles already applied, so the
   // flip class lands before paint — no one-frame flash in the wrong place.
   const popupRect = popup.getBoundingClientRect()
-  const blockRect = root.value.getBoundingClientRect()
+  const blockRect = root.getBoundingClientRect()
   const hoverRect = hover.getBoundingClientRect()
   if (popupRect.bottom <= blockRect.bottom) return // fits below, keep default
   const spaceAbove = hoverRect.top - blockRect.top
@@ -55,10 +54,9 @@ function onHover(event: MouseEvent) {
 </script>
 
 <template>
-  <div
-    ref="root"
+  <ShikiCodeHtml
+    :html="html ?? ''"
     class="code-block overflow-x-auto rounded-xl border border-neutral-200 dark:border-neutral-800"
     @mouseover="onHover"
-    v-html="html ?? ''"
   />
 </template>

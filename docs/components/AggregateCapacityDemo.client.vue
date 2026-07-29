@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useRafFn, useTimeoutFn } from "@vueuse/core"
+import { useTemplateRef } from "vue"
+
 import type { HeatmapLayerLike } from "~/utils/heatmap-contract"
 import {
   AGGREGATE_CAPACITY_BATCH_SIZE,
@@ -33,8 +36,8 @@ const METRIC_UPDATE_INTERVAL = 15
 const RAW_BYTES_PER_POINT = 3 * Float32Array.BYTES_PER_ELEMENT
 const CELL_SIZE = 2
 
-const host = ref<HTMLElement | null>(null)
-const canvasHost = ref<HTMLElement | null>(null)
+const host = useTemplateRef<HTMLElement>("host")
+const canvasHost = useTemplateRef<HTMLElement>("canvasHost")
 const backend = ref<Backend>("webgl")
 const activeBackend = ref<Backend>("webgl")
 const cameraMode = ref<CameraMode>("auto")
@@ -63,59 +66,84 @@ const stats = reactive({
 })
 
 let cleanup: (() => void) | undefined
-let rebuildTimer: ReturnType<typeof setTimeout> | undefined
 let runSelectedTarget: (() => void) | undefined
 let stopPreparation: (() => void) | undefined
 let pendingBackendNotice = ""
+const frameWaiters = new Set<(timestamp: number) => void>()
+
+const { pause: pauseFrameClock, resume: resumeFrameClock } = useRafFn(
+  ({ timestamp }) => {
+    const waiters = [...frameWaiters]
+
+    frameWaiters.clear()
+    pauseFrameClock()
+    for (const resolve of waiters) resolve(timestamp)
+  },
+  { immediate: false },
+)
 
 const progress = computed(() =>
   Math.min(100, (stats.processedRecords / activeTarget.value) * 100),
 )
 const statusLabel = computed(() => {
-  if (stats.status === "preparing") return "Preparing actual records"
-  if (stats.status === "ready" && stats.samples < 120) {
+  const status = stats.status
+  const samples = stats.samples
+  const nativeHz = stats.nativeHz
+  const frameP95 = stats.frameP95
+  const droppedFrameRatio = stats.droppedFrameRatio
+
+  if (status === "preparing") return "Preparing actual records"
+  if (status === "ready" && samples < 120) {
     return "Measuring interaction"
   }
-  if (stats.status === "ready") {
-    const nativeFrameMs = 1_000 / Math.max(stats.nativeHz, 1)
+  if (status === "ready") {
+    const nativeFrameMs = 1_000 / Math.max(nativeHz, 1)
     const smooth =
-      stats.frameP95 <= nativeFrameMs * 1.5 &&
-      stats.droppedFrameRatio <= 0.01
+      frameP95 <= nativeFrameMs * 1.5 && droppedFrameRatio <= 0.01
 
     return smooth ? "Native smooth" : "Over budget"
   }
-  if (stats.status === "stopped") return "Preparation stopped"
+  if (status === "stopped") return "Preparation stopped"
 
   return "Ready to run"
 })
 const statusClass = computed(() => {
-  if (stats.status === "ready" && stats.samples >= 120) {
-    const nativeFrameMs = 1_000 / Math.max(stats.nativeHz, 1)
+  const status = stats.status
+  const samples = stats.samples
+  const nativeHz = stats.nativeHz
+  const frameP95 = stats.frameP95
+  const droppedFrameRatio = stats.droppedFrameRatio
+
+  if (status === "ready" && samples >= 120) {
+    const nativeFrameMs = 1_000 / Math.max(nativeHz, 1)
     const smooth =
-      stats.frameP95 <= nativeFrameMs * 1.5 &&
-      stats.droppedFrameRatio <= 0.01
+      frameP95 <= nativeFrameMs * 1.5 && droppedFrameRatio <= 0.01
 
     return smooth
       ? "bg-emerald-950/85 text-emerald-300"
       : "bg-rose-950/85 text-rose-300"
   }
-  if (stats.status === "ready") {
+  if (status === "ready") {
     return "bg-emerald-950/85 text-emerald-300"
   }
-  if (stats.status === "preparing") {
+  if (status === "preparing") {
     return "bg-cyan-950/85 text-cyan-200"
   }
 
   return "bg-slate-950/85 text-slate-300"
 })
 
-function scheduleRebuild() {
-  clearTimeout(rebuildTimer)
-  rebuildTimer = setTimeout(() => void rebuild(), 150)
-}
+const { start: scheduleRebuild, stop: cancelRebuild } = useTimeoutFn(
+  () => void rebuild(),
+  150,
+  { immediate: false },
+)
 
 function nextFrame(): Promise<number> {
-  return new Promise((resolve) => requestAnimationFrame(resolve))
+  return new Promise((resolve) => {
+    frameWaiters.add(resolve)
+    resumeFrameClock()
+  })
 }
 
 function baseMaxIntensity(pointCount: number): number {
@@ -530,8 +558,13 @@ watch(backend, scheduleRebuild)
 onMounted(() => void rebuild())
 
 onBeforeUnmount(() => {
-  clearTimeout(rebuildTimer)
+  cancelRebuild()
   cleanup?.()
+  pauseFrameClock()
+  const timestamp = performance.now()
+
+  for (const resolve of frameWaiters) resolve(timestamp)
+  frameWaiters.clear()
 })
 </script>
 
