@@ -57,7 +57,7 @@ import type {
   ResolvedHeatmapLayerOptions,
 } from "./types"
 
-type AccumulationFormat = "rgba32float" | "rgba16float" | "rgba8unorm"
+type AccumulationFormat = "r32float" | "r16float" | "r8unorm"
 
 type ReleaseFn = () => void
 
@@ -140,16 +140,16 @@ function detectAccumulationFormat(
       context?: { extensions?: { colorBufferFloat?: unknown } }
     }).context?.extensions
 
-    if (!extensions?.colorBufferFloat) return "rgba8unorm"
+    if (!extensions?.colorBufferFloat) return "r8unorm"
 
     const floatBlend = gl.getExtension?.("EXT_float_blend")
     const floatLinear = gl.getExtension?.("OES_texture_float_linear")
 
     if (precision === "high" && floatBlend && floatLinear) {
-      return "rgba32float"
+      return "r32float"
     }
 
-    return "rgba16float"
+    return "r16float"
   }
 
   const deviceFeatures = (renderer as {
@@ -165,11 +165,11 @@ function detectAccumulationFormat(
     deviceFeatures?.has("float32-blendable") &&
     deviceFeatures.has("float32-filterable")
   ) {
-    return "rgba32float"
+    return "r32float"
   }
 
-  // rgba16float is renderable and blendable in core WebGPU.
-  return "rgba16float"
+  // r16float is renderable and blendable in core WebGPU.
+  return "r16float"
 }
 
 export class HeatmapLayer extends Container {
@@ -216,7 +216,7 @@ export class HeatmapLayer extends Container {
   private _rt: RenderTexture | null = null
   private _rtBack: RenderTexture | null = null
   private _lutTexture: Texture
-  private _format: AccumulationFormat = "rgba16float"
+  private _format: AccumulationFormat = "r16float"
   private _optimizationStrategy: HeatmapOptimizationStrategy = "manual"
   private _toneMappingExponent = 1
   private _resolutionScale = 1
@@ -494,14 +494,9 @@ export class HeatmapLayer extends Container {
    * mutate it immediately before the next `setRawTrusted()` call. This path
    * requires retained point storage and decay 0.
    */
-  setRawTrusted(
-    points: Float32Array,
-    options: HeatmapTrustedRawOptions,
-  ): void {
+  setRawTrusted(points: Float32Array, options: HeatmapTrustedRawOptions): void {
     if (this._persistentGrid) {
-      throw new RangeError(
-        "setRawTrusted requires pointStorage 'retained'",
-      )
+      throw new RangeError("setRawTrusted requires pointStorage 'retained'")
     }
     if (this._options.decay !== 0) {
       throw new RangeError("setRawTrusted requires decay 0")
@@ -1372,7 +1367,7 @@ export class HeatmapLayer extends Container {
 
     // Run a pending data/radius estimate before a full splat can end this
     // frame early. In the float format this updates the max uniform; in
-    // rgba8unorm it keeps the replacement splat on the same frame.
+    // r8unorm it keeps the replacement splat on the same frame.
     const now = performance.now()
 
     this._advanceAutoMaxTransition(now)
@@ -1636,9 +1631,9 @@ export class HeatmapLayer extends Container {
 
   private _decayPruneThreshold(): number {
     const encodedThreshold =
-      this._format === "rgba8unorm"
+      this._format === "r8unorm"
         ? UNORM8_HALF_STEP
-        : this._format === "rgba16float"
+        : this._format === "r16float"
           ? FLOAT16_MIN_SUBNORMAL
           : FLOAT32_MIN_SUBNORMAL
 
@@ -3051,7 +3046,7 @@ export class HeatmapLayer extends Container {
       Math.max(this._maxIntensity, target)
 
     if (
-      this._format === "rgba8unorm" ||
+      this._format === "r8unorm" ||
       relativeDifference <= AUTO_MAX_TRANSITION_EPSILON
     ) {
       this._applyMaxIntensity(target)
@@ -3115,7 +3110,7 @@ export class HeatmapLayer extends Container {
 
     this._intensity.weightScale = weightScale
     this._colorize.max =
-      this._format === "rgba8unorm"
+      this._format === "r8unorm"
         ? Math.min(1, this._maxIntensity * weightScale)
         : this._maxIntensity * weightScale
     if (scaleChanged) this._fullSplatNeeded = true

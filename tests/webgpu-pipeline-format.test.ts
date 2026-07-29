@@ -43,9 +43,9 @@ describe("ensureWebgpuPipelineFormats", () => {
     ensureWebgpuPipelineFormats(renderer as never)
 
     expect(
-      adaptor.startRenderPass({ colorTextures: [{ format: "rgba16float" }] }),
+      adaptor.startRenderPass({ colorTextures: [{ format: "r16float" }] }),
     ).toBe("pass")
-    expect(state.getColorTargets({}, 1)).toEqual([{ format: "rgba16float" }])
+    expect(state.getColorTargets({}, 1)).toEqual([{ format: "r16float" }])
 
     pipeline._updatePipeHash()
 

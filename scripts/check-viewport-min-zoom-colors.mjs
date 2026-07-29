@@ -185,7 +185,7 @@ try {
   if (browserErrors.length > 0) {
     throw new Error(`browser errors: ${browserErrors.join(" | ")}`)
   }
-  if (report.format !== "rgba32float") {
+  if (report.format !== "r32float") {
     throw new Error(`viewport high precision fell back to ${report.format}`)
   }
   if (

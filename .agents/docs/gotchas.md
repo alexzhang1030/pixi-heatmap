@@ -16,7 +16,7 @@ Pixi bind groups subscribe to every bound texture source and sampler. Destroying
 
 ## Pixi 8.19 WebGPU hardcodes pipeline color format to `bgra8unorm`
 
-`GpuStateSystem.getColorTargets` ignores the active render target's format and the pipeline cache key excludes it. Rendering into an `rgba16float` RT produces invalid command buffers that Dawn **silently drops** — no console error, just nothing rendered. Fixed per-renderer-instance in `src/webgpu-pipeline-format.ts` (`ensureWebgpuPipelineFormats`): the adaptor records the active target format, `getColorTargets` uses it, cache nests per format. Startup validates the private renderer shape tested with PixiJS 8.19 and raises a targeted compatibility error when that shape changes. An upstream format-aware cache makes the shim removable.
+`GpuStateSystem.getColorTargets` ignores the active render target's format and the pipeline cache key excludes it. Rendering into an `r16float` RT produces invalid command buffers that Dawn **silently drops** — no console error, just nothing rendered. Fixed per-renderer-instance in `src/webgpu-pipeline-format.ts` (`ensureWebgpuPipelineFormats`): the adaptor records the active target format, `getColorTargets` uses it, cache nests per format. Startup validates the private renderer shape tested with PixiJS 8.19 and raises a targeted compatibility error when that shape changes. An upstream format-aware cache makes the shim removable.
 
 ## Instance chunks balance driver safety, draw calls, and memory
 
@@ -38,7 +38,7 @@ PixiJS 8.19 depends on `@webgpu/types`, while TypeScript 6 and 7 also ship WebGP
 
 ## Headless-Chrome GPU readback lies
 
-- `extract.pixels` on an `rgba16float` RT or a WebGPU canvas returns all zeros (compositor/readback paths), even when the render is correct. Verify output via `extract.base64` → decode through an `Image` + 2d canvas instead.
+- `extract.pixels` on an `r16float` RT or a WebGPU canvas returns all zeros (compositor/readback paths), even when the render is correct. Verify output via `extract.base64` → decode through an `Image` + 2d canvas instead.
 - Screenshots of GPU canvases in headless Chrome can be blank with `preserveDrawingBuffer: false` — same reason. Never conclude "renders nothing" from a blank screenshot alone.
 
 ## A direct colorize mesh removes the filter capture draw
@@ -101,7 +101,7 @@ The Pixi CPU arrays remain stable for resource identity and WebGL uploads. WebGP
 
 ## Colorization exposes summed density
 
-The earlier mean mode divided `R = k² × value` by `G = value`, producing `1` at the center of every isolated point and adding denominator weight across the square quad. The public mode now exposes summed density exclusively. R carries `Σ(k² × value)`, G carries diagnostic raw weight inside the circular fragment support, and colorization reads R.
+The earlier mean mode divided `R = k² × value` by `G = value`, producing `1` at the center of every isolated point and adding denominator weight across the square quad. The public mode exposes summed density exclusively. The single-channel accumulation target carries `R = Σ(k² × value)`, and colorization reads R.
 
 ## Generation stamps must wrap inside the `Int32Array` domain
 
@@ -115,7 +115,7 @@ Three measurement artifacts cost real time during the trail-flicker hunt: the pl
 
 `estimateMaxIntensity` summing raw weights over radius-sized neighborhoods overestimates the true peak ~3–4× (the kernel `K(t)=max(0,1-t²)²` weights neighbors down). Normalized against that, everything but the hottest cell cores falls under the LUT alpha threshold → the heatmap renders as a mosaic of grid cells. Fixed-grid taps also make the estimate depend on translation across cell boundaries. The estimator kernel-weights neighbors like the GPU splat, evaluates actual splat coordinates, and refines the strongest candidate modes (`src/data/aggregate.ts`).
 
-The rendered `rgba16float` peak can sit below the mathematical kernel sum once repeated fractional additions reach a binary16 precision step. The estimator samples the strongest modes at accumulation-pixel centers and applies the per-add float16 conversion in source order after accumulation scaling. The `rgba8unorm` estimator applies per-add 8-bit quantization and clamping with the same weight scale used by the splat shader.
+The rendered `r16float` peak can sit below the mathematical kernel sum once repeated fractional additions reach a binary16 precision step. The estimator samples the strongest modes at accumulation-pixel centers and applies the per-add float16 conversion in source order after accumulation scaling. The `r8unorm` estimator applies per-add 8-bit quantization and clamping with the same weight scale used by the splat shader.
 
 ## Peak normalization can hide valid weak density
 
@@ -133,7 +133,7 @@ Local five-radius calibration covers a 16× radius span. The Interaction camera 
 
 Snapshot-only prediction initially reset the zoom curve whenever continuous aggregation produced a new LOD key. The pixi-viewport regression then measured adjacent-frame pulses of `0.591` and `0.411`. Reusing confirmed final samples through the source trajectory, computing only the current-radius peak for zoom replacement jobs, and easing the matching final correction reduces repeated runs to `0.0765–0.0811` under the `0.085` budget. Stable full jobs seed the local or bounded calibration set selected by the layer options. Intermediate results remain transient and never enter either confirmed cache.
 
-Refined corrections can move the whole LUT domain in one frame. Float accumulation targets ease corrections above 0.1% over a 120 ms log-space smoothstep; each frame stays multiplicatively close. `rgba8unorm` keeps immediate correction because changing its normalization also requires a complete re-splat. On the historical 12,247-point fixture, fit and minimum zoom normalize at `1024` against WebGL accumulation peaks `1029` and `1036`; both WebGL and WebGPU retain the red LUT endpoint. `tests/auto-zoom.test.ts` pins calibrated unseen radii, physical bounds, overlap recovery, cached round trips, and the refined-domain transition.
+Refined corrections can move the whole LUT domain in one frame. Float accumulation targets ease corrections above 0.1% over a 120 ms log-space smoothstep; each frame stays multiplicatively close. `r8unorm` keeps immediate correction because changing its normalization also requires a complete re-splat. On the historical 12,247-point fixture, fit and minimum zoom normalize at `1024` against WebGL accumulation peaks `1029` and `1036`; both WebGL and WebGPU retain the red LUT endpoint. `tests/auto-zoom.test.ts` pins calibrated unseen radii, physical bounds, overlap recovery, cached round trips, and the refined-domain transition.
 
 ## Zoom tracking reads the current global transform
 
@@ -155,7 +155,7 @@ The Interaction example enables `optimization: "auto"` for both camera drivers. 
 
 An earlier half-float trial placed about one quarter of the NYC viewport source's visible heat pixels in the default gradient's yellow-to-red tail at fit and minimum zoom (`25.48%` and `25.46%`). The half-float target stored a true red-channel maximum of `129` while its calibrated domain encoded to `128`; a broad Manhattan region also landed on `128`, creating the flat red plateau. Power-of-two accumulation scales from `0.125` through `4` preserved the normalized field, and palette-only trials moved the plateau between colors.
 
-The Interaction example requests `rgba32float` through the `wide-range-quality` profile's high-precision default. WebGL requires `EXT_float_blend` and `OES_texture_float_linear`; WebGPU requires `float32-blendable` plus `float32-filterable`. The float32 estimator measures this source near `18,879`. The example starts with the public default gradient and lets each non-zero stop update through `setGradient()`. Random palettes use OKLCH lightness steps, clamp chroma to the sRGB gamut, and feed native color inputs as hex. `scripts/check-interaction-palette.mjs` pins the default, edit, randomize, reset, accessibility-label, instance-reuse, and 320 px layout contracts. `scripts/check-viewport-min-zoom-colors.mjs` covers both backends, requires `rgba32float`, keeps at least eight red pixels, caps red share at `3%`, and requires at least 20 quantized color buckets. Current minimum-zoom red share measures `0.90%` on WebGL and `0.78%` on WebGPU, with 59 and 92 color buckets. The six-cycle rapid-zoom regression retains zero repeated-scale and settling residual.
+The Interaction example requests `r32float` through the `wide-range-quality` profile's high-precision default. WebGL requires `EXT_float_blend` and `OES_texture_float_linear`; WebGPU requires `float32-blendable` plus `float32-filterable`. The float32 estimator measures this source near `18,879`. The example starts with the public default gradient and lets each non-zero stop update through `setGradient()`. Random palettes use OKLCH lightness steps, clamp chroma to the sRGB gamut, and feed native color inputs as hex. `scripts/check-interaction-palette.mjs` pins the default, edit, randomize, reset, accessibility-label, instance-reuse, and 320 px layout contracts. `scripts/check-viewport-min-zoom-colors.mjs` covers both backends, requires `r32float`, keeps at least eight red pixels, caps red share at `3%`, and requires at least 20 quantized color buckets. Current minimum-zoom red share measures `0.90%` on WebGL and `0.78%` on WebGPU, with 59 and 92 color buckets. The six-cycle rapid-zoom regression retains zero repeated-scale and settling residual.
 
 Extreme zoom-out can expand the effective local radius and its derived aggregation cell until separate regions merge. Configure `minZoom` to cap that growth; `maxZoom` provides the matching upper bound for zoom-in. The clamp applies to the heatmap's effective zoom, while the viewport keeps its own visual scale range.
 
@@ -163,15 +163,15 @@ Extreme zoom-out can expand the effective local radius and its derived aggregati
 
 `_resizeTargets()` binds a freshly created accumulation texture to the colorize mesh. An aggregation replacement may still be preparing its master splat buffers at that moment. Adaptive scaling and public `resize()` keep the populated target bound through the wait, then create and fill the resized target during the completed replacement frame. `tests/worker-integration.test.ts` pins the target identity across the wait and its switch on the full-splat render.
 
-## rgba16float fractional additions plateau at binary16 precision steps
+## r16float fractional additions plateau at binary16 precision steps
 
-Binary16 spacing grows with magnitude. On the historical 12,247-point raw source, every instance reaches the GPU while the accumulation texture plateaus at `G = 2048` and `R ≈ 1030`; the mathematical R peak grows from `4947` at fit zoom to `8269` at minimum zoom. Normalizing against the mathematical value removes the red endpoint even though the stored field remains populated. Format-aware auto-intensity models the candidate pixel neighborhoods in source order and maps the LUT to the stored peak. This keeps the stable raw splat source and its zero transition residual through the zoom gesture.
+Binary16 spacing grows with magnitude. On the historical 12,247-point raw source, every instance reaches the GPU while the accumulation texture plateaus at `R ≈ 1030`; the mathematical R peak grows from `4947` at fit zoom to `8269` at minimum zoom. Normalizing against the mathematical value removes the red endpoint even though the stored field remains populated. Format-aware auto-intensity models the candidate pixel neighborhoods in source order and maps the LUT to the stored peak. This keeps the stable raw splat source and its zero transition residual through the zoom gesture.
 
-## rgba16float accumulation uses a finite safety scale
+## r16float accumulation uses a finite safety scale
 
 The half-float RT represents finite values through `65,504`. `HeatmapLayer` derives a power-of-two scale from the current snapshot's total positive weight and keeps its upper bound at `32,752`. The splat shader multiplies every contribution by that scale, and colorization multiplies the normalization domain by the same value. Legal Float32 point weights and aggregated cells therefore remain finite. `tests/auto-zoom.test.ts` pins a `70,000`-weight point.
 
-## rgba8unorm fallback models per-add quantization
+## r8unorm fallback models per-add quantization
 
 Eight-bit accumulation quantizes after each blend. A mathematical auto max of `1,000` previously produced a per-point scale of `0.001`, below one `1/255` step, so repeated weight-1 splats could remain zero. The fallback now gives the smallest positive snapshot contribution more than one quantization step, simulates every quantized/clamped addition, and normalizes against that represented peak. High dynamic ranges saturate into a visible degraded field. `tests/aggregate.test.ts` and `tests/auto-zoom.test.ts` pin 1,000 coincident contributions.
 

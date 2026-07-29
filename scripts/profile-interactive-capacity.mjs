@@ -8,6 +8,12 @@ const motion = process.argv[4] ?? "mixed"
 const measuredFrames = Number.parseInt(process.argv[5] ?? "240", 10)
 const dataMode = process.argv[6] ?? "static"
 const precision = process.argv[7] ?? "balanced"
+const resolutionArgument = process.argv[8] ?? "1"
+const resolution =
+  resolutionArgument === "adaptive"
+    ? "adaptive"
+    : Number.parseFloat(resolutionArgument)
+const kernelRadius = Number.parseFloat(process.argv[9] ?? "8")
 const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#capacity"
 
 if (backend !== "webgl" && backend !== "webgpu") {
@@ -28,6 +34,15 @@ if (!["static", "dynamic", "dynamic-trusted"].includes(dataMode)) {
 }
 if (!["balanced", "high"].includes(precision)) {
   throw new Error(`unsupported precision: ${precision}`)
+}
+if (
+  resolution !== "adaptive" &&
+  (!Number.isFinite(resolution) || resolution <= 0 || resolution > 2)
+) {
+  throw new Error(`resolution must be within (0, 2]: ${resolution}`)
+}
+if (!Number.isFinite(kernelRadius) || kernelRadius <= 0) {
+  throw new Error(`kernel radius must be positive: ${kernelRadius}`)
 }
 if (!Number.isSafeInteger(measuredFrames) || measuredFrames < 30) {
   throw new Error(`measured frames must be an integer of at least 30`)
@@ -114,6 +129,8 @@ try {
       motionPath,
       sourceMode,
       accumulationPrecision,
+      accumulationResolution,
+      radius,
     }) => {
       const WORLD_WIDTH = 720
       const WORLD_HEIGHT = 380
@@ -153,7 +170,7 @@ try {
       const heatmap = new hook.heatmap.constructor({
         width: WORLD_WIDTH,
         height: WORLD_HEIGHT,
-        radius: 8,
+        radius,
         minZoom: baseScale * 0.6,
         maxZoom: baseScale * 6,
         aggregation: false,
@@ -161,7 +178,7 @@ try {
         maxIntensity: baseMaxIntensity,
         toneMapping: "adaptive",
         accumulationPrecision,
-        resolution: 1,
+        resolution: accumulationResolution,
       })
       const trustedStatistics = {
         count,
@@ -305,6 +322,9 @@ try {
 
       const result = {
         backend: renderer.type === 2 ? "webgpu" : "webgl",
+        accumulationFormat: heatmap._format,
+        accumulationResolution: heatmap.currentResolution,
+        kernelRadius: heatmap._options.radius,
         pointCount: heatmap.pointCount,
         renderPointCount: heatmap.renderPointCount,
         sourceBytes: source.byteLength,
@@ -342,6 +362,8 @@ try {
       motionPath: motion,
       sourceMode: dataMode,
       accumulationPrecision: precision,
+      accumulationResolution: resolution,
+      radius: kernelRadius,
     },
   )
 
@@ -368,7 +390,10 @@ try {
     precision,
     motion,
     distribution: "uniform-world",
-    kernelRadiusPx: 8,
+    accumulationFormat: report.accumulationFormat,
+    requestedResolution: resolution,
+    accumulationResolution: report.accumulationResolution,
+    kernelRadiusPx: report.kernelRadius,
     zoomRange: [0.6, 6],
     pointCount: report.pointCount,
     renderPointCount: report.renderPointCount,

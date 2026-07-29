@@ -4,7 +4,7 @@ import type { Renderer } from "pixi.js"
  * pixi 8.x WebGPU hardcodes every render pipeline's color target format to
  * `bgra8unorm` (`GpuStateSystem.getColorTargets`) and never includes the
  * active render target's format in the pipeline cache key. Rendering into
- * any other format — such as this package's `rgba16float` intensity target —
+ * any other format — such as this package's `r16float` intensity target —
  * produces invalid command buffers ("Attachment state ... is not compatible")
  * that Dawn silently drops, so nothing is drawn.
  *

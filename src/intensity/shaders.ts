@@ -37,10 +37,8 @@ void main() {
 
     float k = 1.0 - d2;
 
-    // g retains the raw weight sum for diagnostics. It stays in a color
-    // channel because pixi's WebGPU "add" blend is one/one for color while
-    // alpha uses src-alpha/one-minus-src-alpha.
-    finalColor = vec4(k * k * vWeight, vWeight, 0.0, 1.0);
+    // The accumulation target stores density in one red channel.
+    finalColor = vec4(k * k * vWeight, 0.0, 0.0, 1.0);
 }
 `
 
@@ -110,8 +108,8 @@ fn mainFrag(
 
     let k = 1.0 - d2;
 
-    // See the GLSL twin: g retains raw weight diagnostics in a color channel.
-    return vec4<f32>(k * k * weight, weight, 0.0, 1.0);
+    // The accumulation target stores density in one red channel.
+    return vec4<f32>(k * k * weight, 0.0, 0.0, 1.0);
 }
 `
 

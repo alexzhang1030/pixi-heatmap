@@ -13,10 +13,10 @@ npm i pixi-heatmap pixi.js
 
 ## Why
 
-- **Two render passes.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, G = diagnostic weight), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
+- **Two render passes.** Points are splatted as instanced quads with additive blending into a single-channel half-float accumulation texture (R = density), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
 - **Fill-rate frugal.** A compact quadratic kernel discards fragments outside its circular support. Adaptive-resolution accumulation scales from 1.0× to 0.25× with bilinear upscale, driven by a frame-time EMA feedback loop with hysteresis.
 - **CPU-frugal.** Reused typed-array stores, scratch tables, and capped transferable worker buffers keep bulk data allocation-light; staging-only append uploads and grid aggregation cut upload volume and dense instance counts.
-- **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. The balanced path uses `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float`, core in WebGPU) with an `rgba8unorm` fallback. High precision uses `rgba32float` when WebGL exposes float blending and linear float filtering or the WebGPU device enables `float32-blendable` and `float32-filterable`.
+- **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. The balanced path uses `r16float` accumulation ([renderable in WebGL2](https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/) and [renderable + blendable in core WebGPU](https://gpuweb.github.io/gpuweb/#plain-color-formats)) with an `r8unorm` fallback. High precision uses `r32float` when WebGL exposes float blending and linear float filtering or the WebGPU device enables `float32-blendable` and `float32-filterable`. [PixiJS 8 supports all three single-channel formats](https://pixijs.download/dev/docs/rendering.TEXTURE_FORMATS.html).
 - **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 1,048,576 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
 
 ## Quick start
@@ -172,8 +172,8 @@ Aggregate point storage fixes the layer dimensions and ignores contributions out
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 `minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.
 Automatic kernel compensation assumes uniform display scaling, including rotation. With non-uniform scale or skew, compensation follows the transformed local x-axis magnitude.
-Float16 targets apply a power-of-two accumulation scale for legal high weights. The rgba8 fallback applies per-add quantization-aware scaling and represents high dynamic ranges as a saturated degraded field.
-High precision doubles accumulation-texture memory relative to `rgba16float`; WebGPU applications enable the optional `float32-blendable` and `float32-filterable` device features to activate it.
+Float16 targets apply a power-of-two accumulation scale for legal high weights. The r8 fallback applies per-add quantization-aware scaling and represents high dynamic ranges as a saturated degraded field.
+High precision doubles accumulation-texture memory relative to `r16float`; WebGPU applications enable the optional `float32-blendable` and `float32-filterable` device features to activate it.
 
 ## TypeScript compatibility
 
@@ -191,7 +191,7 @@ The Aggregate capacity benchmark feeds every value-1 record through `addPoints()
 
 On the reference M1 Pro at 120 Hz, the corrected 8 px direct probe measures a 500k Static WebGL envelope, a 300k Static WebGPU envelope, and a 300k validated Dynamic envelope on both backends. The WebGPU trusted one-million replacement path measures 0.00 ms median / 0.10 ms p95 ingestion and 0.60 ms median / 1.00 ms p95 for ingestion plus layer update. Source-coordinate mutation adds about 1.90 ms median, and one million accumulation splats reach about 25 ms frame p95 during mixed zoom/pan. The aggregate probe processes 100M actual records in 2.07–2.40 s and 1B actual records in 20.54–23.32 s, retains 69,504 GPU nodes in 3.84 MiB, and measures zero dropped interaction frames on both backends.
 
-At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×; `rgba32float` uses twice those amounts. Validated retained point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata. Trusted retained snapshots reuse the caller's 12 B/point source and keep decay-age storage at base capacity. Aggregate point storage retains a fixed grid sized by `width × height ÷ aggregationCellSize²`. The LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
+At 1920×1080, one `r16float` RT uses about 3.96 MiB at 1.0×, 0.99 MiB at 0.5×, and 0.25 MiB at 0.25×; `r32float` uses twice those amounts. Validated retained point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata. Trusted retained snapshots reuse the caller's 12 B/point source and keep decay-age storage at base capacity. Aggregate point storage retains a fixed grid sized by `width × height ÷ aggregationCellSize²`. The LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
 
 ## Docs
 
@@ -216,7 +216,7 @@ pnpm docs:check-interaction-drivers # Manual and pixi-viewport camera contracts
 pnpm docs:check-viewport-zoom-flicker # 150k pixi-viewport fast round-trip continuity
 pnpm docs:check-interaction-palette   # default, editable, random, and responsive palette controls
 pnpm docs:check-dynamic-range         # dominant hotspot keeps weak data visible on both backends
-pnpm docs:profile-interactive-capacity webgl 1000000 mixed 240 static balanced
+pnpm docs:profile-interactive-capacity webgl 1000000 mixed 240 static balanced 1 8
 pnpm docs:profile-aggregate-interaction webgl 100000000 240 1000000 2
 pnpm docs:check-aggregate-interaction # actual aggregate records and mixed camera contract
 pnpm docs:check-update-metric-format # fixed two-decimal update-time labels

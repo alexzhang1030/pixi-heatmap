@@ -609,27 +609,25 @@ describe("estimateMaxIntensity", () => {
       10,
       createAggregationScratch(),
       undefined,
-      "rgba32float",
+      "r32float",
     )
 
     expect(mathematical).toBeGreaterThan(3000)
     expect(float16).toBe(1024)
     expect(float32).toBeCloseTo(mathematical, 5)
-    expect(
-      accumulationWeightScale("rgba32float", count, 1, mathematical),
-    ).toBe(1)
+    expect(accumulationWeightScale("r32float", count, 1, mathematical)).toBe(1)
   })
 
   it("keeps a legal high-weight float16 peak finite through accumulation scaling", () => {
     const input = new Float32Array([10, 10, 70_000])
-    const scale = accumulationWeightScale("rgba16float", 70_000, 70_000, 70_000)
+    const scale = accumulationWeightScale("r16float", 70_000, 70_000, 70_000)
     const peak = estimateRenderedMaxIntensity(
       input,
       1,
       20,
       createAggregationScratch(),
       undefined,
-      "rgba16float",
+      "r16float",
     )
 
     expect(scale).toBe(0.25)
@@ -647,14 +645,14 @@ describe("estimateMaxIntensity", () => {
       input[index * 3 + 2] = 1
     }
 
-    const scale = accumulationWeightScale("rgba8unorm", count, 1, count)
+    const scale = accumulationWeightScale("r8unorm", count, 1, count)
     const peak = estimateRenderedMaxIntensity(
       input,
       count,
       20,
       createAggregationScratch(),
       undefined,
-      "rgba8unorm",
+      "r8unorm",
     )
 
     expect(scale).toBeGreaterThan(1 / 255)

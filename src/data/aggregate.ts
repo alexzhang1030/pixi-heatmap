@@ -30,10 +30,7 @@ export interface AggregationBounds {
 }
 
 export type IntensityEstimatePrecision = "float32" | "float16" | "unorm8"
-export type AccumulationEstimateFormat =
-  | "rgba32float"
-  | "rgba16float"
-  | "rgba8unorm"
+export type AccumulationEstimateFormat = "r32float" | "r16float" | "r8unorm"
 
 export interface AggregationStats {
   effectiveStrategy: "raw" | "centroid" | "grid" | "blend"
@@ -67,9 +64,9 @@ export function accumulationWeightScale(
   minWeight: number,
   maxIntensity: number,
 ): number {
-  if (format === "rgba32float") return 1
+  if (format === "r32float") return 1
 
-  if (format === "rgba16float") {
+  if (format === "r16float") {
     if (totalWeight <= FLOAT16_SAFE_ACCUMULATION) return 1
 
     return 2 ** Math.floor(Math.log2(FLOAT16_SAFE_ACCUMULATION / totalWeight))
@@ -1005,7 +1002,7 @@ export function estimateRenderedMaxIntensity(
   }
   if (!Number.isFinite(minWeight)) minWeight = 0
 
-  if (format === "rgba32float") {
+  if (format === "r32float") {
     return estimateMaxIntensity(
       data,
       count,
@@ -1017,7 +1014,7 @@ export function estimateRenderedMaxIntensity(
     )
   }
 
-  if (format === "rgba16float") {
+  if (format === "r16float") {
     const weightScale = accumulationWeightScale(
       format,
       totalWeight,
@@ -1259,7 +1256,7 @@ function sampleFloat16PixelNeighborhood(
 }
 
 /**
- * Fixed-function blending into rgba16float loses fractional additions at
+ * Fixed-function blending into r16float loses fractional additions at
  * each binary16 precision step. Positive density accumulation on current
  * WebGL/WebGPU implementations follows truncation toward zero closely, so
  * reproducing that conversion after every source splat predicts the field

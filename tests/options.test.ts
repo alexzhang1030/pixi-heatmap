@@ -280,7 +280,7 @@ describe("HeatmapLayer option validation", () => {
     layer.addPoint({ x: 50, y: 50, value: 1 })
     layer.update(renderer as never)
 
-    expect((layer as never as { _format: string })._format).toBe("rgba32float")
+    expect((layer as never as { _format: string })._format).toBe("r32float")
 
     layer.destroy()
   })
@@ -304,7 +304,27 @@ describe("HeatmapLayer option validation", () => {
     layer.addPoint({ x: 50, y: 50, value: 1 })
     layer.update(renderer as never)
 
-    expect((layer as never as { _format: string })._format).toBe("rgba16float")
+    expect((layer as never as { _format: string })._format).toBe("r16float")
+
+    layer.destroy()
+  })
+
+  it("uses single-channel normalized accumulation without float color buffers", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+    })
+    const renderer = {
+      gl: { getExtension: () => null },
+      context: { extensions: {} },
+      render: () => {},
+    }
+
+    layer.addPoint({ x: 50, y: 50, value: 1 })
+    layer.update(renderer as never)
+
+    expect((layer as never as { _format: string })._format).toBe("r8unorm")
 
     layer.destroy()
   })

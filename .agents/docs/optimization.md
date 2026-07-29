@@ -68,7 +68,7 @@ Configured `minZoom` and `maxZoom` also define the complete auto-normalization r
 
 ## Direct interaction capacity
 
-`scripts/profile-interactive-capacity.mjs` measures actual value-1 source records through the direct rendering path. Source point count, render point count, and GPU splat count must match. The uniform-world fixture uses an 8 px kernel and continuously pans while traversing `0.6×` through `6×`; every zoom frame rebuilds the screen-stable kernel field.
+`scripts/profile-interactive-capacity.mjs` measures actual value-1 source records through the direct rendering path. Source point count, render point count, and GPU splat count must match. The uniform-world fixture uses an 8 px kernel and continuously pans while traversing `0.6×` through `6×`; every zoom frame rebuilds the screen-stable kernel field. Arguments eight and nine select a numeric or `adaptive` accumulation resolution and the kernel radius, so fill-rate experiments retain the same source and camera trace.
 
 An early 4 px fixture reached a 0.67 accumulation-texel local radius at maximum zoom. Fragment coverage disappeared at that radius, producing an empty high-zoom field and understating GPU work. The 8 px fixture keeps a 1.33 texel minimum local radius and visibly populated frames across the complete trace. All capacity claims use this corrected fixture.
 
@@ -176,6 +176,14 @@ The retained WebGPU path now bypasses Pixi's large `writeBuffer` call. A four-sl
 | trusted `setRawTrusted()` | 0.00 ms | 0.10 ms | 0.60 ms | 1.00 ms | 2.60 ms |
 
 The trusted result clears the 1.5 ms p95 library-ingestion-plus-update budget. Source mutation remains application work at 1.90 ms median / 2.10 ms p95 for two wrapped coordinate writes across every record. The full interaction frame still rasterizes one million accumulation splats and measures 25.00 ms p95. Three adjacent trusted runs completed all 180 uploads on the mapped ring; the final verification run completed 179 there and used one 12 MB queue fallback while retaining a 0.70 ms p95.
+
+### Accumulation raster profile
+
+The one-million-point trusted replacement trace isolates fragment coverage as the remaining direct-path limit. At full resolution, a 2 px kernel measured 8.60 ms median / 16.80 ms p95, an 8 px kernel measured 16.00 ms median / 25.20 ms p95, and a 16 px kernel measured 24.10 ms median / 32.30 ms p95. Keeping the 8 px kernel and lowering accumulation resolution to 0.5× measured 16.60 ms median / 17.40 ms p95; 0.25× measured 15.90 ms median / 17.30 ms p95.
+
+The accumulation field now stores density in a single red channel. `r16float` cuts a 1920×1080 balanced target from 15.82 MiB to 3.96 MiB, while `r32float` cuts the high-precision target from 31.64 MiB to 7.91 MiB. The official [WebGPU format table](https://gpuweb.github.io/gpuweb/#plain-color-formats), [WebGL2 float color-buffer extension](https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/), and [PixiJS format list](https://pixijs.download/dev/docs/rendering.TEXTURE_FORMATS.html) cover the selected formats. Both backends pass the dynamic-range and minimum-zoom color regressions with the single-channel targets. Three 180-frame WebGPU traces measured 24.30–25.00 ms direct frame p95. Three adjacent final 240-frame traces measured 16.70–16.80 ms p95, 0.70–0.80 ms ingestion-plus-update p95, and 240 mapped-ring uploads with zero fallbacks. The capacity claim retains the wider measured frame range.
+
+A circumscribed octagon reduced candidate raster area by 17.2% and doubled vertices per instance. The 8 px trace stayed at 25.00 ms p95, while the 2 px trace moved from 16.80 ms to 25.00 ms p95; the four-vertex quad remains. Reassociating each vertex transform from matrix products to sequential matrix-vector products measured 24.30–25.00 ms p95, matching the original shader; the original expression remains.
 
 The persistent-grid profiles remain ingestion and storage evidence. Direct capacity uses `scripts/profile-interactive-capacity.mjs`, actual value-1 records, exact source/splat equality, and native-refresh frame measurements. Aggregate-scale capacity uses `scripts/profile-aggregate-interaction.mjs`, actual unit-record loops, exact processed/source/weight equality, bounded retained nodes, and the same camera trace.
 
