@@ -42,16 +42,18 @@ import type {
 } from "./data/worker/protocol"
 import type {
   HeatmapGradient,
+  HeatmapAccumulationPrecision,
   HeatmapLayerOptions,
   HeatmapPoint,
   ResolvedHeatmapLayerOptions,
 } from "./types"
 
-type AccumulationFormat = "rgba16float" | "rgba8unorm"
+type AccumulationFormat = "rgba32float" | "rgba16float" | "rgba8unorm"
 
 type ReleaseFn = () => void
 
 const DECAY_COMPACTION_INTERVAL = 60
+const FLOAT32_MIN_SUBNORMAL = 2 ** -149
 const FLOAT16_MIN_SUBNORMAL = 2 ** -24
 const UNORM8_HALF_STEP = 0.5 / 255
 const SYNC_RESULT_POOL_LIMIT = 4
@@ -115,15 +117,49 @@ interface SplatResult {
 
 type PendingResult = AggregationIdentity & SplatResult
 
-function detectAccumulationFormat(renderer: Renderer): AccumulationFormat {
-  const gl = (renderer as { gl?: unknown }).gl
+function detectAccumulationFormat(
+  renderer: Renderer,
+  precision: HeatmapAccumulationPrecision,
+): AccumulationFormat {
+  const gl = (
+    renderer as {
+      gl?: { getExtension?: (name: string) => unknown }
+    }
+  ).gl
 
   if (gl !== undefined) {
     const extensions = (renderer as {
       context?: { extensions?: { colorBufferFloat?: unknown } }
     }).context?.extensions
 
-    return extensions?.colorBufferFloat ? "rgba16float" : "rgba8unorm"
+    if (!extensions?.colorBufferFloat) return "rgba8unorm"
+
+    const floatBlend = gl.getExtension?.("EXT_float_blend")
+    const floatLinear = gl.getExtension?.("OES_texture_float_linear")
+
+    if (precision === "high" && floatBlend && floatLinear) {
+      return "rgba32float"
+    }
+
+    return "rgba16float"
+  }
+
+  const deviceFeatures = (
+    renderer as {
+      gpu?: {
+        device?: {
+          features?: { has: (feature: string) => boolean }
+        }
+      }
+    }
+  ).gpu?.device?.features
+
+  if (
+    precision === "high" &&
+    deviceFeatures?.has("float32-blendable") &&
+    deviceFeatures.has("float32-filterable")
+  ) {
+    return "rgba32float"
   }
 
   // rgba16float is renderable and blendable in core WebGPU.
@@ -1266,7 +1302,11 @@ export class HeatmapLayer extends Container {
 
   private _decayPruneThreshold(): number {
     const encodedThreshold =
-      this._format === "rgba8unorm" ? UNORM8_HALF_STEP : FLOAT16_MIN_SUBNORMAL
+      this._format === "rgba8unorm"
+        ? UNORM8_HALF_STEP
+        : this._format === "rgba16float"
+          ? FLOAT16_MIN_SUBNORMAL
+          : FLOAT32_MIN_SUBNORMAL
 
     return encodedThreshold / Math.max(this._intensity.weightScale, 1e-12)
   }
@@ -2699,7 +2739,10 @@ export class HeatmapLayer extends Container {
   private _initTargets(renderer: Renderer): void {
     const previousFormat = this._format
 
-    this._format = detectAccumulationFormat(renderer)
+    this._format = detectAccumulationFormat(
+      renderer,
+      this._options.accumulationPrecision,
+    )
     this._rt = this._createTarget()
     this._targetResizePending = false
     this._rtDirty = true

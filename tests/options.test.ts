@@ -64,6 +64,71 @@ describe("HeatmapLayer option validation", () => {
     ).toThrow(/aggregationMode.*sum/)
   })
 
+  it("rejects an unsupported accumulation precision", () => {
+    expect(
+      () =>
+        new HeatmapLayer({
+          width: 100,
+          height: 100,
+          accumulationPrecision: "ultra" as never,
+        }),
+    ).toThrow(/accumulationPrecision.*balanced.*high/)
+  })
+
+  it("uses high-precision accumulation when float blending is available", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+      accumulationPrecision: "high",
+    })
+    const renderer = {
+      gl: {
+        getExtension: (name: string) =>
+          ["EXT_float_blend", "OES_texture_float_linear"].includes(name)
+            ? {}
+            : null,
+      },
+      context: { extensions: { colorBufferFloat: {} } },
+      render: () => {},
+    }
+
+    layer.addPoint({ x: 50, y: 50, value: 1 })
+    layer.update(renderer as never)
+
+    expect(
+      (layer as never as { _format: string })._format,
+    ).toBe("rgba32float")
+
+    layer.destroy()
+  })
+
+  it("keeps balanced accumulation when float32 linear filtering is unavailable", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+      accumulationPrecision: "high",
+    })
+    const renderer = {
+      gl: {
+        getExtension: (name: string) =>
+          name === "EXT_float_blend" ? {} : null,
+      },
+      context: { extensions: { colorBufferFloat: {} } },
+      render: () => {},
+    }
+
+    layer.addPoint({ x: 50, y: 50, value: 1 })
+    layer.update(renderer as never)
+
+    expect(
+      (layer as never as { _format: string })._format,
+    ).toBe("rgba16float")
+
+    layer.destroy()
+  })
+
   it("validates runtime numeric setters", () => {
     const layer = new HeatmapLayer({ width: 100, height: 100 })
 

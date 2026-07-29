@@ -11,6 +11,8 @@ export type HeatmapGradient = Record<number, string>
 
 export type HeatmapAggregationMode = "sum"
 
+export type HeatmapAccumulationPrecision = "balanced" | "high"
+
 export interface HeatmapLayerOptions {
   width: number
   height: number
@@ -38,6 +40,14 @@ export interface HeatmapLayerOptions {
    */
   maxIntensity?: number | "auto"
   /**
+   * Accumulation texture precision. 'balanced' uses half-float accumulation
+   * where available. 'high' uses 32-bit float accumulation when the renderer
+   * exposes float blending and linear filtering, then falls back through the
+   * balanced formats.
+   * Default 'balanced'.
+   */
+  accumulationPrecision?: HeatmapAccumulationPrecision
+  /**
    * Scale of the accumulation render texture relative to the layer size.
    * 'adaptive' starts at 1 and lets the frame-time feedback loop step it
    * through [1, 0.85, 0.7, 0.5, 0.35, 0.25]. Default 'adaptive'.
@@ -45,9 +55,9 @@ export interface HeatmapLayerOptions {
   resolution?: number | "adaptive"
   /**
    * Pre-aggregation of nearby points before splatting. Radius-following
-   * datasets up to 16,384 points retain raw splats; larger datasets use a
-   * continuous bilinear grid. An explicit cell size uses weighted centroids.
-   * Default true.
+   * datasets up to 12,000 points retain raw splats. A count transition through
+   * 20,000 points blends into a continuous bilinear grid. An explicit cell size
+   * uses weighted centroids. Default true.
    */
   aggregation?: boolean
   /** Aggregation grid cell size in px. Default radius / 4. */
@@ -83,6 +93,7 @@ export interface ResolvedHeatmapLayerOptions {
   maxZoom: number | undefined
   gradient: HeatmapGradient
   maxIntensity: number | "auto"
+  accumulationPrecision: HeatmapAccumulationPrecision
   resolution: number | "adaptive"
   aggregation: boolean
   aggregationCellSize: number
@@ -122,6 +133,7 @@ export function resolveOptions(
 ): ResolvedHeatmapLayerOptions {
   const radius = options.radius ?? 25
   const maxIntensity = options.maxIntensity ?? 10
+  const accumulationPrecision = options.accumulationPrecision ?? "balanced"
   const resolution = options.resolution ?? "adaptive"
   const aggregationCellSize =
     options.aggregationCellSize ?? Math.max(1, radius / 4)
@@ -145,6 +157,11 @@ export function resolveOptions(
   if (typeof maxIntensity === "number") {
     assertPositiveFinite("maxIntensity", maxIntensity)
   }
+  if (!["balanced", "high"].includes(accumulationPrecision)) {
+    throw new RangeError(
+      "accumulationPrecision must be 'balanced' or 'high'",
+    )
+  }
   if (typeof resolution === "number") {
     assertPositiveFinite("resolution", resolution)
   }
@@ -165,6 +182,7 @@ export function resolveOptions(
     maxZoom,
     gradient: options.gradient ?? DEFAULT_GRADIENT,
     maxIntensity,
+    accumulationPrecision,
     resolution,
     aggregation: options.aggregation ?? true,
     aggregationCellSize,

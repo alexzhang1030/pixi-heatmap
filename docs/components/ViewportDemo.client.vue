@@ -4,6 +4,7 @@ import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
 import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
 type Backend = 'webgl' | 'webgpu'
+type ExternalGpu = { adapter: GPUAdapter; device: GPUDevice }
 
 // EPSG:3857 web mercator — the same projection the map tiles use, so the
 // heatmap and the base map share one world space (meters, re-origined to the
@@ -16,6 +17,13 @@ const TILE_MAX_Z = 18
 // px (× resolution scale), so raw 3857 meters (~54 km) would blow past GPU
 // texture limits. Shrink the shared world space: 1 world unit = 50 m.
 const WORLD_SCALE = 1 / 50
+const VIEWPORT_GRADIENT = {
+  0: 'transparent',
+  0.004: 'blue',
+  0.016: 'cyan',
+  0.178: 'yellow',
+  1: 'red',
+}
 
 function mercX(lng: number) {
   return (EARTH_R * lng * Math.PI) / 180
@@ -24,13 +32,32 @@ function mercY(lat: number) {
   return EARTH_R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
 }
 
+async function createHighPrecisionGpu(): Promise<ExternalGpu | undefined> {
+  const adapter = await navigator.gpu?.requestAdapter()
+
+  if (!adapter) return undefined
+
+  const preferredFeatures = [
+    'texture-compression-bc',
+    'texture-compression-astc',
+    'texture-compression-etc2',
+    'float32-blendable',
+    'float32-filterable',
+  ] as const
+  const requiredFeatures = preferredFeatures.filter((feature) =>
+    adapter.features.has(feature),
+  )
+  const device = await adapter.requestDevice({ requiredFeatures })
+
+  return { adapter, device }
+}
+
 const host = ref<HTMLElement | null>(null)
 const canvasHost = ref<HTMLElement | null>(null)
 const error = ref('')
 const loading = ref(true)
 
 const backend = ref<Backend>('webgl')
-const worker = ref(true)
 const stats = reactive({ fps: 0, frameMs: 0, zoom: 1, rotation: 0 })
 
 const { width: hostWidth, height: hostHeight } = useElementSize(host)
@@ -154,6 +181,7 @@ async function rebuild() {
   viewportHandle = undefined
 
   const el = canvasHost.value
+  let ownedGpu: ExternalGpu | undefined
   try {
     if (!el) return
     // wipe the previous renderer's canvas (this node is canvas-only — the
@@ -178,9 +206,14 @@ async function rebuild() {
     const worldWidth = (mercX(maxLng) - mercX(minLng)) * WORLD_SCALE
     const worldHeight = (mercY(maxLat) - mercY(minLat)) * WORLD_SCALE
 
+    if (backend.value === 'webgpu') {
+      ownedGpu = await createHighPrecisionGpu()
+    }
+
     const app = new pixi.Application()
     await app.init({
       preference: backend.value,
+      webgpu: ownedGpu ? { gpu: ownedGpu } : undefined,
       resizeTo: el,
       backgroundAlpha: 0,
       antialias: true,
@@ -253,8 +286,9 @@ async function rebuild() {
       points[offset + 2] = 1
     }
 
-    // Transform tracking stays automatic. Bounds cap kernel and aggregation
-    // compensation near the demo's visual zoom limits.
+    // Transform tracking stays automatic. This wide-range camera demo keeps
+    // the exact point field on screen so rapid reversals retain one spatial
+    // representation. Desktop renders all 150k points in one instanced draw.
     const heatmapMinZoom = fitScale
     const heatmapMaxZoom = fitScale * 40
     const heatmap: HeatmapLayerLike = new HeatmapLayer({
@@ -263,8 +297,12 @@ async function rebuild() {
       radius: 14,
       minZoom: heatmapMinZoom,
       maxZoom: heatmapMaxZoom,
+      aggregation: false,
+      accumulationPrecision: 'high',
+      gradient: VIEWPORT_GRADIENT,
       maxIntensity: 'auto',
-      worker: worker.value,
+      minOpacity: 0.12,
+      resolution: 1,
     })
     heatmap.setRaw(points)
     ;(heatmap as never as { position: { set: (x: number, y: number) => void } }).position.set(
@@ -340,8 +378,10 @@ async function rebuild() {
       // pools (shared batch pool etc.) and crashes any other live pixi app on
       // the page (the hero demo) with "Cannot read properties of null".
       app.destroy({ removeView: true }, { children: true })
+      ownedGpu?.device.destroy()
     }
   } catch (e) {
+    ownedGpu?.device.destroy()
     error.value = e instanceof Error ? e.message : String(e)
     loading.value = false
   } finally {
@@ -362,7 +402,7 @@ function rotateViewport(delta: number) {
   viewportHandle?.rotate(delta)
 }
 
-watch([backend, worker], scheduleRebuild)
+watch(backend, scheduleRebuild)
 
 watch([hostWidth, hostHeight], ([w, h]) => {
   if (w > 0 && h > 0) viewportHandle?.resize(w, h)
@@ -441,10 +481,6 @@ onBeforeUnmount(() => {
           {{ b }}
         </button>
       </div>
-      <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-neutral-500 dark:text-neutral-400">
-        <input v-model="worker" type="checkbox" class="size-3.5 accent-neutral-900 dark:accent-neutral-100">
-        Worker
-      </label>
       <div class="ml-auto inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
         <button
           type="button"

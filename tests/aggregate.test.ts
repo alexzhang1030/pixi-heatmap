@@ -603,9 +603,21 @@ describe("estimateMaxIntensity", () => {
       undefined,
       "float16",
     )
+    const float32 = estimateRenderedMaxIntensity(
+      input,
+      count,
+      10,
+      createAggregationScratch(),
+      undefined,
+      "rgba32float",
+    )
 
     expect(mathematical).toBeGreaterThan(3000)
     expect(float16).toBe(1024)
+    expect(float32).toBeCloseTo(mathematical, 5)
+    expect(
+      accumulationWeightScale("rgba32float", count, 1, mathematical),
+    ).toBe(1)
   })
 
   it("keeps a legal high-weight float16 peak finite through accumulation scaling", () => {

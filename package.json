@@ -51,7 +51,8 @@
     "docs:build": "pnpm --filter pixi-heatmap-docs build",
     "docs:check-cursor": "node scripts/check-hero-cursor.mjs",
     "docs:check-zoom-flicker": "node scripts/check-playground-zoom-flicker.mjs",
-    "docs:check-viewport-zoom-flicker": "node scripts/check-viewport-zoom-flicker.mjs auto compact",
+    "docs:check-viewport-zoom-flicker": "node scripts/check-viewport-zoom-flicker.mjs auto compact 0.085 16384 6 0.02",
+    "docs:check-viewport-min-zoom-colors": "node scripts/check-viewport-min-zoom-colors.mjs 0.03 8 webgl && node scripts/check-viewport-min-zoom-colors.mjs 0.03 8 webgpu",
     "docs:check-zoom-bounds": "node scripts/check-zoom-bounds.mjs",
     "docs:check-realworld": "node scripts/check-realworld-example.mjs"
   },

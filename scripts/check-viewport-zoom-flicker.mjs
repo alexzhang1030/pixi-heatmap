@@ -6,9 +6,12 @@ const mode = process.argv[2] ?? "auto"
 const compactOutput = process.argv[3] === "compact"
 const pulseBudget = Number.parseFloat(process.argv[4] ?? "0.085")
 const subsetCount = Number.parseInt(process.argv[5] ?? "16384", 10)
+const cycles = Number.parseInt(process.argv[6] ?? "6", 10)
+const repeatBudget = Number.parseFloat(process.argv[7] ?? "0.02")
+const route = process.argv[8] ?? "roundtrip"
 const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#viewport"
 
-if (!["auto", "direct", "fixed", "inline", "subset"].includes(mode)) {
+if (!["auto", "direct", "fixed", "subset"].includes(mode)) {
   throw new Error(`invalid mode: ${mode}`)
 }
 if (!Number.isFinite(pulseBudget) || pulseBudget <= 0) {
@@ -16,6 +19,15 @@ if (!Number.isFinite(pulseBudget) || pulseBudget <= 0) {
 }
 if (!Number.isSafeInteger(subsetCount) || subsetCount <= 0) {
   throw new Error(`invalid subset count: ${process.argv[5]}`)
+}
+if (!Number.isSafeInteger(cycles) || cycles <= 0) {
+  throw new Error(`invalid cycle count: ${process.argv[6]}`)
+}
+if (!Number.isFinite(repeatBudget) || repeatBudget <= 0) {
+  throw new Error(`invalid repeat budget: ${process.argv[7]}`)
+}
+if (!["roundtrip", "zoom-in"].includes(route)) {
+  throw new Error(`invalid route: ${route}`)
 }
 
 const browser = await puppeteer.launch({
@@ -47,16 +59,6 @@ try {
   await page.waitForFunction(() => globalThis.__hm?.heatmap, {
     timeout: 60_000,
   })
-  if (mode === "inline") {
-    const previousUid = await page.evaluate(() => globalThis.__hm.heatmap.uid)
-
-    await page.click("#viewport input[type=checkbox]")
-    await page.waitForFunction(
-      (uid) => globalThis.__hm?.heatmap?.uid !== uid,
-      { timeout: 60_000 },
-      previousUid,
-    )
-  }
   await page.evaluate(() => {
     document
       .querySelector("#viewport")
@@ -132,132 +134,196 @@ try {
     )
   }
 
-  const report = await page.evaluate(async () => {
-    const { app, heatmap, viewport } = globalThis.__hm
-    const canvas = app.canvas
-    const gl = app.renderer.gl
-    const rect = canvas.getBoundingClientRect()
-    const centerX = rect.left + rect.width / 2
-    const centerY = rect.top + rect.height / 2
-    const pixels = new Uint8Array(canvas.width * canvas.height * 4)
-    const samples = []
-    const zoomFrames = 14
-    const settleFrames = 24
-    const zoomOutStart = zoomFrames + settleFrames
-    const zoomOutEnd = zoomOutStart + zoomFrames
-    const totalFrames = zoomOutEnd + settleFrames
-    let previousFrameAt = performance.now()
+  const report = await page.evaluate(
+    async (cycleCount, gestureRoute) => {
+      const { app, heatmap, viewport } = globalThis.__hm
+      const canvas = app.canvas
+      const gl = app.renderer.gl
+      const rect = canvas.getBoundingClientRect()
+      const centerX = rect.left + rect.width / 2
+      const centerY = rect.top + rect.height / 2
+      const pixels = new Uint8Array(canvas.width * canvas.height * 4)
+      const samples = []
+      const zoomFrames = 14
+      const settleFrames = 24
+      const gestureFrames =
+        gestureRoute === "zoom-in" ? zoomFrames : zoomFrames * 2 * cycleCount
+      const totalFrames = gestureFrames + settleFrames
+      const referenceFrames = new Array(zoomFrames * 2)
+      let previousSampledLuma = null
+      let previousFrameAt = performance.now()
 
-    if (!gl) throw new Error("viewport zoom flicker probe requires WebGL")
+      if (!gl) throw new Error("viewport zoom flicker probe requires WebGL")
 
-    for (const child of viewport.children) {
-      if (child !== heatmap) child.visible = false
-    }
-
-    await new Promise((resolve) => {
-      const sampleFrame = () => {
-        const frameAt = performance.now()
-        const frameMs = frameAt - previousFrameAt
-
-        previousFrameAt = frameAt
-        gl.readPixels(
-          0,
-          0,
-          canvas.width,
-          canvas.height,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          pixels,
-        )
-
-        let totalLuma = 0
-        let activePixels = 0
-        let peakLuma = 0
-
-        for (let offset = 0; offset < pixels.length; offset += 16) {
-          const alpha = pixels[offset + 3]
-
-          if (alpha <= 4) continue
-
-          const luma =
-            pixels[offset] * 0.2126 +
-            pixels[offset + 1] * 0.7152 +
-            pixels[offset + 2] * 0.0722
-
-          totalLuma += luma
-          activePixels++
-          peakLuma = Math.max(peakLuma, luma)
-        }
-
-        const index = samples.length
-        const phase =
-          index === 0
-            ? "baseline"
-            : index <= zoomFrames
-              ? "zoom-in"
-              : index <= zoomOutStart
-                ? "settling-in"
-                : index <= zoomOutEnd
-                  ? "zoom-out"
-                  : "settling-out"
-
-        samples.push({
-          index,
-          phase,
-          viewportScale: viewport.scale.x,
-          heatmapZoom: heatmap.zoom,
-          maxIntensity: heatmap.maxIntensity,
-          sourceCount: heatmap._autoMaxSourceCount,
-          snapshotStrategy:
-            heatmap._renderSnapshotIdentity?.effectiveStrategy ?? null,
-          snapshotFinal: heatmap._renderSnapshotFinal,
-          snapshotConfigKey: heatmap._renderSnapshotIdentity?.configKey ?? null,
-          autoSourceMatchesSnapshot:
-            heatmap._autoMaxSourceSnapshotKey === heatmap._autoMaxSnapshotKey,
-          weightScale: heatmap._intensity.weightScale,
-          resolution: heatmap.currentResolution,
-          frameMs,
-          totalLuma,
-          activePixels,
-          peakLuma,
-          aggregationPending:
-            heatmap._aggregationZoomPending ||
-            heatmap._fullAggregationPending ||
-            heatmap._appendsSinceSync,
-          normalizationPending:
-            heatmap._autoMaxZoomPending || heatmap._autoMaxTransitionEndAt > 0,
-        })
-
-        if (
-          index < zoomFrames ||
-          (index >= zoomOutStart && index < zoomOutEnd)
-        ) {
-          canvas.dispatchEvent(
-            new WheelEvent("wheel", {
-              deltaY: index < zoomFrames ? -25 : 25,
-              clientX: centerX,
-              clientY: centerY,
-              ctrlKey: true,
-              bubbles: true,
-              cancelable: true,
-            }),
-          )
-        }
-        if (index >= totalFrames) {
-          app.ticker.remove(sampleFrame)
-          resolve()
-        }
+      for (const child of viewport.children) {
+        if (child !== heatmap) child.visible = false
       }
 
-      app.ticker.add(sampleFrame, undefined, -100)
-    })
+      await new Promise((resolve) => {
+        const sampleFrame = () => {
+          const frameAt = performance.now()
+          const frameMs = frameAt - previousFrameAt
 
-    return {
-      pointCount: heatmap._store.count,
-      canvasSize: [canvas.width, canvas.height],
-      samples,
-    }
-  })
+          previousFrameAt = frameAt
+          gl.readPixels(
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            pixels,
+          )
+
+          const index = samples.length
+          const gestureIndex = Math.max(0, index - 1)
+          const cycleFrame = gestureIndex % (zoomFrames * 2)
+          const cycle = Math.floor(gestureIndex / (zoomFrames * 2)) + 1
+          const sampledLuma = new Uint8Array(Math.ceil(pixels.length / 16))
+          let totalLuma = 0
+          let activePixels = 0
+          let peakLuma = 0
+          let sampleIndex = 0
+
+          for (let offset = 0; offset < pixels.length; offset += 16) {
+            const alpha = pixels[offset + 3]
+
+            if (alpha <= 4) {
+              sampleIndex++
+
+              continue
+            }
+
+            const luma =
+              pixels[offset] * 0.2126 +
+              pixels[offset + 1] * 0.7152 +
+              pixels[offset + 2] * 0.0722
+
+            sampledLuma[sampleIndex++] = Math.round(luma)
+            totalLuma += luma
+            activePixels++
+            peakLuma = Math.max(peakLuma, luma)
+          }
+
+          let repeatResidual = 0
+          let frameResidual = 0
+
+          if (previousSampledLuma) {
+            let difference = 0
+            let magnitude = 0
+
+            for (let pixel = 0; pixel < sampledLuma.length; pixel++) {
+              const expected = previousSampledLuma[pixel]
+              const actual = sampledLuma[pixel]
+
+              difference += Math.abs(expected - actual)
+              magnitude += Math.max(expected, actual)
+            }
+
+            frameResidual = difference / Math.max(1, magnitude)
+          }
+          previousSampledLuma = sampledLuma
+
+          if (gestureRoute === "roundtrip" && index > 0 && cycle === 1) {
+            referenceFrames[cycleFrame] = sampledLuma
+          } else if (
+            gestureRoute === "roundtrip" &&
+            index > 0 &&
+            cycle <= cycleCount
+          ) {
+            const reference = referenceFrames[cycleFrame]
+            let difference = 0
+            let magnitude = 0
+
+            for (let pixel = 0; pixel < sampledLuma.length; pixel++) {
+              const expected = reference[pixel]
+              const actual = sampledLuma[pixel]
+
+              difference += Math.abs(expected - actual)
+              magnitude += Math.max(expected, actual)
+            }
+
+            repeatResidual = difference / Math.max(1, magnitude)
+          }
+
+          const phase =
+            index === 0
+              ? "baseline"
+              : index <= gestureFrames
+                ? gestureRoute === "zoom-in"
+                  ? "zoom-in"
+                  : `cycle-${cycle}-${
+                      cycleFrame < zoomFrames ? "zoom-in" : "zoom-out"
+                    }`
+                : "settling"
+
+          samples.push({
+            index,
+            phase,
+            viewportScale: viewport.scale.x,
+            heatmapZoom: heatmap.zoom,
+            maxIntensity: heatmap.maxIntensity,
+            sourceCount: heatmap._autoMaxSourceCount,
+            snapshotStrategy:
+              heatmap._renderSnapshotIdentity?.effectiveStrategy ?? null,
+            snapshotFinal: heatmap._renderSnapshotFinal,
+            snapshotConfigKey:
+              heatmap._renderSnapshotIdentity?.configKey ?? null,
+            autoSourceMatchesSnapshot:
+              heatmap._autoMaxSourceSnapshotKey === heatmap._autoMaxSnapshotKey,
+            weightScale: heatmap._intensity.weightScale,
+            resolution: heatmap.currentResolution,
+            frameMs,
+            totalLuma,
+            activePixels,
+            peakLuma,
+            repeatResidual,
+            frameResidual,
+            aggregationPending:
+              heatmap._aggregationZoomPending ||
+              heatmap._fullAggregationPending ||
+              heatmap._appendsSinceSync,
+            normalizationPending:
+              heatmap._autoMaxZoomPending ||
+              heatmap._autoMaxTransitionEndAt > 0,
+          })
+
+          if (index < gestureFrames) {
+            const directionFrame = index % (zoomFrames * 2)
+
+            canvas.dispatchEvent(
+              new WheelEvent("wheel", {
+                deltaY:
+                  gestureRoute === "zoom-in" || directionFrame < zoomFrames
+                    ? -25
+                    : 25,
+                clientX: centerX,
+                clientY: centerY,
+                ctrlKey: true,
+                bubbles: true,
+                cancelable: true,
+              }),
+            )
+          }
+          if (index >= totalFrames) {
+            app.ticker.remove(sampleFrame)
+            resolve()
+          }
+        }
+
+        app.ticker.add(sampleFrame, undefined, -100)
+      })
+
+      return {
+        pointCount: heatmap._store.count,
+        canvasSize: [canvas.width, canvas.height],
+        gestureFrames,
+        samples,
+      }
+    },
+    cycles,
+    route,
+  )
 
   const pulses = []
 
@@ -265,6 +331,10 @@ try {
     const previous = report.samples[index - 1]
     const current = report.samples[index]
     const next = report.samples[index + 1]
+
+    if (previous.phase !== current.phase || next.phase !== current.phase) {
+      continue
+    }
 
     const previousLuma = Math.log(Math.max(1, previous.totalLuma))
     const currentLuma = Math.log(Math.max(1, current.totalLuma))
@@ -281,13 +351,62 @@ try {
     (peak, pulse) => (pulse.value > peak.value ? pulse : peak),
     { index: -1, phase: "none", value: 0 },
   )
+  const peakRepeatResidual = report.samples.reduce(
+    (peak, sample) =>
+      sample.repeatResidual > peak.value
+        ? {
+            index: sample.index,
+            phase: sample.phase,
+            value: sample.repeatResidual,
+          }
+        : peak,
+    { index: -1, phase: "none", value: 0 },
+  )
+  const peakSettlingResidual = report.samples.reduce(
+    (peak, sample) =>
+      sample.phase === "settling" && sample.frameResidual > peak.value
+        ? { index: sample.index, value: sample.frameResidual }
+        : peak,
+    { index: -1, value: 0 },
+  )
+  const baseline = report.samples[0]
+  const gestureEnd = report.samples[report.gestureFrames]
+  const settled = report.samples.at(-1)
+  const settledLumaResidual =
+    route === "roundtrip"
+      ? Math.abs(
+          Math.log(Math.max(1, settled.totalLuma)) -
+            Math.log(Math.max(1, baseline.totalLuma)),
+        )
+      : 0
+  const settledScaleResidual = Math.abs(
+    settled.viewportScale - gestureEnd.viewportScale,
+  )
+  const minimumActiveRatio =
+    Math.min(...report.samples.map((sample) => sample.activePixels)) /
+    Math.max(1, baseline.activePixels)
+  const resolutionScales = [
+    ...new Set(report.samples.map((sample) => sample.resolution)),
+  ]
 
   const output = {
     mode,
+    cycles,
+    route,
     pointCount: report.pointCount,
     canvasSize: report.canvasSize,
     pulseBudget,
     peakPulse,
+    repeatBudget,
+    peakRepeatResidual,
+    peakSettlingResidual,
+    settledLumaResidual,
+    settledScaleResidual,
+    settledSnapshotFinal: settled.snapshotFinal,
+    settledAggregationPending: settled.aggregationPending,
+    settledNormalizationPending: settled.normalizationPending,
+    minimumActiveRatio,
+    resolutionScales,
     minimumActivePixels: Math.min(
       ...report.samples.map((sample) => sample.activePixels),
     ),
@@ -300,9 +419,9 @@ try {
           (sample) =>
             sample.index <= 1 ||
             Math.abs(sample.index - peakPulse.index) <= 2 ||
-            [
-              13, 14, 15, 16, 37, 38, 39, 40, 50, 51, 52, 53, 54, 74, 75, 76,
-            ].includes(sample.index),
+            Math.abs(sample.index - peakRepeatResidual.index) <= 2 ||
+            Math.abs(sample.index - peakSettlingResidual.index) <= 2 ||
+            sample.index >= report.samples.length - 3,
         )
       : report.samples,
   }
@@ -312,6 +431,38 @@ try {
   if (peakPulse.value > pulseBudget) {
     throw new Error(
       `viewport zoom luminance pulse exceeded budget: ${peakPulse.value}`,
+    )
+  }
+  if (peakRepeatResidual.value > repeatBudget) {
+    throw new Error(
+      `viewport repeated-scale residual exceeded budget: ${peakRepeatResidual.value}`,
+    )
+  }
+  if (peakSettlingResidual.value > repeatBudget) {
+    throw new Error(
+      `viewport settling residual exceeded budget: ${peakSettlingResidual.value}`,
+    )
+  }
+  if (settledLumaResidual > 0.02 || settledScaleResidual > 1e-6) {
+    throw new Error(
+      `viewport zoom failed to return to baseline: luma=${settledLumaResidual}, scale=${settledScaleResidual}`,
+    )
+  }
+  if (
+    !settled.snapshotFinal ||
+    settled.aggregationPending ||
+    settled.normalizationPending
+  ) {
+    throw new Error("viewport zoom did not settle its final snapshot")
+  }
+  if (minimumActiveRatio < 0.75) {
+    throw new Error(
+      `viewport zoom active-pixel ratio dropped below budget: ${minimumActiveRatio}`,
+    )
+  }
+  if (resolutionScales.length !== 1) {
+    throw new Error(
+      `viewport zoom changed accumulation resolution: ${resolutionScales.join(", ")}`,
     )
   }
   if (browserErrors.length > 0) {

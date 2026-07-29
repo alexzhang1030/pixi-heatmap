@@ -30,7 +30,10 @@ export interface AggregationBounds {
 }
 
 export type IntensityEstimatePrecision = "float32" | "float16" | "unorm8"
-export type AccumulationEstimateFormat = "rgba16float" | "rgba8unorm"
+export type AccumulationEstimateFormat =
+  | "rgba32float"
+  | "rgba16float"
+  | "rgba8unorm"
 
 export interface AggregationStats {
   effectiveStrategy: "raw" | "centroid" | "grid" | "blend"
@@ -64,6 +67,8 @@ export function accumulationWeightScale(
   minWeight: number,
   maxIntensity: number,
 ): number {
+  if (format === "rgba32float") return 1
+
   if (format === "rgba16float") {
     if (totalWeight <= FLOAT16_SAFE_ACCUMULATION) return 1
 
@@ -999,6 +1004,18 @@ export function estimateRenderedMaxIntensity(
     minWeight = Math.min(minWeight, weight)
   }
   if (!Number.isFinite(minWeight)) minWeight = 0
+
+  if (format === "rgba32float") {
+    return estimateMaxIntensity(
+      data,
+      count,
+      radius,
+      scratch,
+      bounds,
+      "float32",
+      resolutionScale,
+    )
+  }
 
   if (format === "rgba16float") {
     const weightScale = accumulationWeightScale(

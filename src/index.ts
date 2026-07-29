@@ -23,6 +23,7 @@ export type {
   IntensityEstimatePrecision,
 } from "./data/aggregate"
 export type {
+  HeatmapAccumulationPrecision,
   HeatmapAggregationMode,
   HeatmapGradient,
   HeatmapLayerOptions,

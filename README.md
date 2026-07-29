@@ -16,7 +16,7 @@ npm i pixi-heatmap pixi.js
 - **Two render passes.** Points are splatted as instanced quads with additive blending into a half-float accumulation texture (R = density, G = diagnostic weight), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
 - **Fill-rate frugal.** A compact quadratic kernel discards fragments outside its circular support. Adaptive-resolution accumulation scales from 1.0× to 0.25× with bilinear upscale, driven by a frame-time EMA feedback loop with hysteresis.
 - **CPU-frugal.** Reused typed-array stores, scratch tables, and capped transferable worker buffers keep bulk data allocation-light; staging-only append uploads and grid aggregation cut upload volume and dense instance counts.
-- **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float` ~99.9%, core in WebGPU) with an `rgba8unorm` fallback. No point sprites, no readbacks, no 32-bit float blending.
+- **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. The balanced path uses `rgba16float` accumulation (renderable + blendable in WebGL2 via `EXT_color_buffer_float`, core in WebGPU) with an `rgba8unorm` fallback. High precision uses `rgba32float` when WebGL exposes float blending and linear float filtering or the WebGPU device enables `float32-blendable` and `float32-filterable`.
 - **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 524,288 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
 
 ## Quick start
@@ -90,6 +90,7 @@ heatmap.rotateTo(0);
 | `maxZoom` | `number` | unset | Upper bound for effective kernel compensation and radius-derived aggregation. |
 | `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
 | `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates snapshot-keyed, accumulation-format-aware kernel peaks across radius; full aggregation workers return the five calibration samples with their result. |
+| `accumulationPrecision` | `'balanced' \| 'high'` | `'balanced'` | High precision prefers 32-bit float accumulation when the renderer exposes float blending and linear filtering, then falls back through the balanced formats. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Keep up to 12,000 active radius-following points as direct raw splats, blend gradually through 20,000 points, then use a continuous bilinear grid with sparse outlier support. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
@@ -108,6 +109,7 @@ View anchors use the layer parent's coordinates; a layer on `app.stage` accepts 
 `minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.
 Automatic kernel compensation assumes uniform display scaling, including rotation. With non-uniform scale or skew, compensation follows the transformed local x-axis magnitude.
 Float16 targets apply a power-of-two accumulation scale for legal high weights. The rgba8 fallback applies per-add quantization-aware scaling and represents high dynamic ranges as a saturated degraded field.
+High precision doubles accumulation-texture memory relative to `rgba16float`; WebGPU applications enable the optional `float32-blendable` and `float32-filterable` device features to activate it.
 
 ## TypeScript compatibility
 
@@ -121,7 +123,9 @@ The WebGPU target-format integration is validated with PixiJS 8.19. Runtime star
 
 The docs playground exercises 1k–150k points and reports the CPU time spent inside `heatmap.update()`. Its steady-state reading describes a populated, dirty-gated field. `scripts/verify-draw-calls.mjs` separately validates the 500k-point desktop direct path with `aggregation: false` and `worker: false`: one splat draw plus one colorize draw.
 
-At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×. Point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata; the LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
+The pixi-viewport demo uses the exact high-precision direct path with a fixed accumulation resolution for deterministic rapid zoom reversals and preserved density detail across its wide camera range. Playground and real-world demos exercise aggregation, Worker behavior, and adaptive resolution over bounded zoom ranges.
+
+At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×; `rgba32float` uses twice those amounts. Point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata; the LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
 
 ## Docs & playground
 

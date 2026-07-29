@@ -290,7 +290,9 @@ function isValidAutoMaxCalibration(
   if (calibration === null) return true
   if (
     calibration === undefined ||
-    !["rgba16float", "rgba8unorm"].includes(calibration.format) ||
+    !["rgba32float", "rgba16float", "rgba8unorm"].includes(
+      calibration.format,
+    ) ||
     !Number.isFinite(calibration.resolutionScale) ||
     calibration.resolutionScale <= 0 ||
     !Number.isFinite(calibration.width) ||

@@ -107,6 +107,8 @@ import { HeatmapLayer } from 'pixi-heatmap'
 
 declare const app: Application
 declare const worldPoints: { x: number; y: number; value?: number }[]
+// WebGPU high precision requires float32-blendable + float32-filterable
+// on the device passed to Application.init().
 // ---cut---
 import { Viewport } from 'pixi-viewport'
 const WORLD_SCALE = 1 / 50 // 1 world unit = 50 projected meters
@@ -139,6 +141,17 @@ const heatmap = new HeatmapLayer({
   radius: 22,
   minZoom: 1,
   maxZoom: 20,
+  aggregation: false, // exact field stays stable through rapid zoom reversals
+  accumulationPrecision: 'high',
+  gradient: {
+    0: 'transparent',
+    0.004: 'blue',
+    0.016: 'cyan',
+    0.178: 'yellow',
+    1: 'red',
+  },
+  minOpacity: 0.12,
+  resolution: 1, // fixed scale keeps repeated zoom levels pixel-identical
 })
 heatmap.setPoints(scaledPoints)
 viewport.addChild(heatmap)
@@ -383,6 +396,9 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           </ApiEntry>
           <ApiEntry name="maxIntensity" type="number | 'auto'" default-value="10">
             Intensity mapped to the top of the ramp; <code class="font-mono text-[13px]">'auto'</code> fits it to the data.
+          </ApiEntry>
+          <ApiEntry name="accumulationPrecision" type="'balanced' | 'high'" default-value="'balanced'">
+            Prefer 32-bit float accumulation on devices with float blending and linear filtering, or use the balanced half-float path.
           </ApiEntry>
           <ApiEntry name="resolution" type="number | 'adaptive'" default-value="'adaptive'">
             Accumulation buffer scale; <code class="font-mono text-[13px]">'adaptive'</code> lowers it under load to hold frame rate.
