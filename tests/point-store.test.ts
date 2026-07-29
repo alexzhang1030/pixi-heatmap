@@ -90,6 +90,43 @@ describe("PointStore", () => {
     expect(store.dirtyMax).toBe(1)
   })
 
+  it("appends object batches with one capacity growth and one dirty range", () => {
+    const store = new PointStore(2)
+
+    store.setPoints([{ x: 1, y: 1, value: 1 }])
+    store.clearDirty()
+    store.addPoints([
+      { x: 2, y: 2, value: 2 },
+      { x: 3, y: 3, value: 0 },
+      { x: 4, y: 4, value: 4 },
+    ])
+
+    expect(store.count).toBe(3)
+    expect(store.capacity).toBe(4)
+    expect(store.appendOnly).toBe(true)
+    expect(store.dirtyMin).toBe(1)
+    expect(store.dirtyMax).toBe(2)
+    expect(Array.from(store.data.subarray(0, 9))).toEqual([
+      1, 1, 1, 2, 2, 2, 4, 4, 4,
+    ])
+  })
+
+  it("appends typed batches atomically", () => {
+    const store = new PointStore(4)
+
+    store.addRaw(new Float32Array([1, 2, 3, 4, 5, 6]))
+
+    expect(store.count).toBe(2)
+    expect(store.totalWeight).toBe(9)
+    expect(() =>
+      store.addRaw(
+        new Float32Array([7, 8, 1, Number.NaN, 10, 1]),
+      ),
+    ).toThrow(RangeError)
+    expect(store.count).toBe(2)
+    expect(store.totalWeight).toBe(9)
+  })
+
   it("tracks the positive weight range across replacement and append", () => {
     const store = new PointStore(8)
 
@@ -101,12 +138,14 @@ describe("PointStore", () => {
     expect(store.totalWeight).toBe(4.25)
     expect(store.minWeight).toBe(0.25)
     expect(store.maxWeight).toBe(4)
+    expect(store.geometricMeanWeight).toBe(1)
 
     store.addPoint({ x: 3, y: 3, value: 0.125 })
 
     expect(store.totalWeight).toBe(4.375)
     expect(store.minWeight).toBe(0.125)
     expect(store.maxWeight).toBe(4)
+    expect(store.geometricMeanWeight).toBe(0.5)
   })
 
   it("drops zero-weight points from every ingestion path", () => {

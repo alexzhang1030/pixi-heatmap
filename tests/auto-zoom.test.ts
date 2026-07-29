@@ -339,6 +339,55 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.destroy()
   })
 
+  it("precalibrates the configured zoom range and keeps bounded interpolation settled", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      radius: 32,
+      minZoom: 0.2,
+      maxZoom: 8,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+    layer.setPoints([
+      { x: 90, y: 100, value: 1 },
+      { x: 96, y: 100, value: 1 },
+    ])
+    layer.update(floatStubRenderer)
+
+    const state = layer as unknown as {
+      _autoMaxSamples: AutoMaxSampleState[]
+      _autoMaxZoomPending: boolean
+      _autoMaxTransitionEndAt: number
+    }
+
+    expect(state._autoMaxSamples.some((sample) => sample.radius === 4)).toBe(
+      true,
+    )
+    expect(state._autoMaxSamples.some((sample) => sample.radius === 160)).toBe(
+      true,
+    )
+
+    now.mockReturnValue(1_010)
+    layer.setZoom(8)
+    const maxAtBound = layer.maxIntensity
+
+    expect(state._autoMaxZoomPending).toBe(false)
+    expect(state._autoMaxTransitionEndAt).toBe(0)
+
+    now.mockReturnValue(1_500)
+    layer.update(floatStubRenderer)
+
+    expect(layer.maxIntensity).toBeCloseTo(maxAtBound, 8)
+    expect(state._autoMaxTransitionEndAt).toBe(0)
+
+    layer.destroy()
+    now.mockRestore()
+  })
+
   it("returns to the same auto max immediately after a zoom round trip", () => {
     const now = vi.spyOn(performance, "now")
 
@@ -714,6 +763,51 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
 
     layer.destroy()
     now.mockRestore()
+  })
+
+  it("holds auto-optimized resolution throughout transform activity", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 200,
+      height: 200,
+      minZoom: 1,
+      maxZoom: 4,
+      optimization: "auto",
+      aggregation: false,
+      maxIntensity: 1,
+    })
+
+    try {
+      layer.setRaw(new Float32Array([100, 100, 1]))
+      layer.update(stubRenderer)
+
+      for (let frame = 1; frame <= 12; frame++) {
+        now.mockReturnValue(1_000 + frame * 25)
+        setWorldTransform(layer, 1 + frame * 0.01)
+        layer.update(stubRenderer)
+      }
+
+      expect(layer.currentResolution).toBe(1)
+
+      for (let frame = 13; frame <= 20; frame++) {
+        now.mockReturnValue(1_000 + frame * 25)
+        layer.update(stubRenderer)
+      }
+
+      expect(layer.currentResolution).toBe(1)
+
+      for (let frame = 21; frame <= 28; frame++) {
+        now.mockReturnValue(1_000 + frame * 25)
+        layer.update(stubRenderer)
+      }
+
+      expect(layer.currentResolution).toBe(0.85)
+    } finally {
+      layer.destroy()
+      now.mockRestore()
+    }
   })
 
   it("recalibrates auto max for the applied adaptive resolution", () => {

@@ -11,14 +11,14 @@ await page.goto('http://localhost:3000/', { waitUntil: 'domcontentloaded', timeo
 await new Promise((r) => setTimeout(r, 10_000))
 
 await page.evaluate(() => {
-  const btn = [...document.querySelectorAll('#viewport button')].find((b) => b.textContent.trim().toLowerCase() === 'webgpu')
+  const btn = [...document.querySelectorAll('#interaction button')].find((b) => b.textContent.trim().toLowerCase() === 'webgpu')
   btn.click()
 })
 await new Promise((r) => setTimeout(r, 10_000))
 console.log('renderer:', await page.evaluate(() => window.__hm?.app?.renderer?.name))
 
 await page.evaluate(() => {
-  const el = document.querySelector('#viewport .overflow-hidden')
+  const el = document.querySelector('#interaction .overflow-hidden')
   window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 16, behavior: 'instant' })
 })
 await new Promise((r) => setTimeout(r, 2500))

@@ -249,6 +249,68 @@ describe("HeatmapLayer lifecycle", () => {
     layer.destroy()
   })
 
+  it("appends typed batches through the public addPoints path", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      aggregation: false,
+      resolution: 1,
+    })
+
+    layer.addPoints(new Float32Array([10, 20, 2, 30, 40, 3]))
+    layer.update(stubRenderer)
+    layer.addPoints(new Float32Array([50, 60, 4]))
+    layer.update(stubRenderer)
+    layer.setRadius(30)
+    layer.update(stubRenderer)
+
+    expect(layer.pointCount).toBe(3)
+    expect(layer.renderPointCount).toBe(3)
+    expect(masterWeights(layer)).toEqual([2, 3, 4])
+    layer.destroy()
+  })
+
+  it("retains a bounded aggregate field across addPoints batches", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      radius: 10,
+      aggregationCellSize: 5,
+      pointStorage: "aggregate",
+      maxIntensity: 100,
+      resolution: 1,
+    })
+    const batch = new Float32Array([20, 20, 1, 40, 40, 2])
+
+    layer.addPoints(batch)
+    layer.update(stubRenderer)
+    const retainedAfterFirstBatch = layer.renderPointCount
+
+    layer.addPoints(batch)
+    layer.update(stubRenderer)
+
+    expect(layer.pointCount).toBe(4)
+    expect(layer.totalWeight).toBe(6)
+    expect(layer.renderPointCount).toBe(retainedAfterFirstBatch)
+    expect(layer.aggregateStorageBytes).toBeGreaterThan(0)
+
+    layer.setRadius(12)
+    layer.update(stubRenderer)
+
+    expect(
+      masterWeights(layer).reduce((total, weight) => total + weight, 0),
+    ).toBeCloseTo(6)
+
+    layer.clear()
+    layer.addPoints(batch)
+    layer.update(stubRenderer)
+
+    expect(layer.pointCount).toBe(2)
+    expect(layer.totalWeight).toBe(3)
+    expect(() => layer.resize(120, 100)).toThrow(/fixed dimensions/)
+    layer.destroy()
+  })
+
   it("releases excess CPU and GPU capacity after a large replacement", () => {
     const layer = new HeatmapLayer({
       width: 100,

@@ -12,7 +12,7 @@ await page.goto('http://localhost:3000/', { waitUntil: 'domcontentloaded', timeo
 await new Promise((r) => setTimeout(r, 10_000))
 
 await page.evaluate(() => {
-  const el = document.querySelector('#viewport .overflow-hidden')
+  const el = document.querySelector('#interaction .overflow-hidden')
   window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 16, behavior: 'instant' })
 })
 await new Promise((r) => setTimeout(r, 3000))

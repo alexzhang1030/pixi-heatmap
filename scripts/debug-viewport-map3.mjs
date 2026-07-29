@@ -12,7 +12,7 @@ page.on('console', (m) => {
 await page.goto('http://localhost:3000/', { waitUntil: 'networkidle2', timeout: 90_000 })
 await page.waitForFunction(() => window.__hm?.heatmap && window.__hm?.viewport, { timeout: 60_000 })
 await page.evaluate(() => {
-  const el = document.querySelector('#viewport .overflow-hidden')
+  const el = document.querySelector('#interaction .overflow-hidden')
   window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 16, behavior: 'instant' })
 })
 await new Promise((r) => setTimeout(r, 4000))
@@ -31,7 +31,7 @@ const mid = await page.evaluate(() => {
   const wx = (mercX(-73.985) - ox) / 50
   const wy = -(mercY(40.755) - oy) / 50
   const s = viewport.toGlobal({ x: wx, y: wy })
-  const c = document.querySelector('#viewport canvas').getBoundingClientRect()
+  const c = document.querySelector('#interaction canvas').getBoundingClientRect()
   return { x: s.x + c.left, y: s.y + c.top, wx, wy }
 })
 console.log('midtown screen:', mid)

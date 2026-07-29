@@ -15,11 +15,11 @@ page.on('console', (m) => {
   if (m.type() === 'error' || m.type() === 'warn') console.log('[' + m.type() + ']', m.text().slice(0, 200));
 });
 
-await page.goto('http://localhost:3000/#viewport', { waitUntil: 'networkidle0', timeout: 60000 });
+await page.goto('http://localhost:3000/#interaction', { waitUntil: 'networkidle0', timeout: 60000 });
 await new Promise((r) => setTimeout(r, 3000));
 
 if (backend === 'webgpu') {
-  const buttons = await page.$$('#viewport button');
+  const buttons = await page.$$('#interaction button');
   for (const b of buttons) {
     const label = await b.evaluate((el) => el.textContent?.trim().toLowerCase());
     if (label === 'webgpu') await b.click();
@@ -78,7 +78,7 @@ await sample('pan drag:', async () => {
 }, 1500);
 
 // 5. rapid wheel events over the canvas (real user behavior, ctrl not needed for pixi-viewport default)
-const host = await page.$('#viewport .relative');
+const host = await page.$('#interaction .relative');
 const box = await host.boundingBox();
 await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 await sample('wheel burst:', async () => {

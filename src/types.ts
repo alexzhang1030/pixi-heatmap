@@ -13,9 +13,37 @@ export type HeatmapAggregationMode = "sum"
 
 export type HeatmapAccumulationPrecision = "balanced" | "high"
 
+export type HeatmapOptimizationMode = "manual" | "auto"
+
+export type HeatmapOptimizationStrategy = "manual" | "wide-range-quality" | "adaptive-throughput"
+
+export type HeatmapToneMapping = "linear" | "adaptive"
+
+export type HeatmapPointStorage = "retained" | "aggregate"
+
+export type HeatmapOptimizationProfile = Readonly<{
+  mode: HeatmapOptimizationMode
+  strategy: HeatmapOptimizationStrategy
+  accumulationPrecision: HeatmapAccumulationPrecision
+  maxIntensity: number | "auto"
+  toneMapping: HeatmapToneMapping
+  toneMappingExponent: number
+  aggregation: boolean
+  resolution: number | "adaptive"
+  worker: boolean | "auto"
+  pointStorage: HeatmapPointStorage
+}>
+
 export interface HeatmapLayerOptions {
   width: number
   height: number
+  /**
+   * Coordinates quality and throughput heuristics. 'manual' retains the
+   * existing option defaults. 'auto' supplies quality-oriented defaults and
+   * selects a stable rendering profile from the camera range and dataset.
+   * Explicit options remain authoritative. Default 'manual'.
+   */
+  optimization?: HeatmapOptimizationMode
   /** Splat kernel radius in px (layer-local units). Default 25. */
   radius?: number
   /**
@@ -40,6 +68,12 @@ export interface HeatmapLayerOptions {
    */
   maxIntensity?: number | "auto"
   /**
+   * Maps normalized density into the gradient. 'adaptive' compresses high
+   * dynamic ranges so weak positive density remains visible. Auto
+   * optimization supplies 'adaptive'. Default 'linear'.
+   */
+  toneMapping?: HeatmapToneMapping
+  /**
    * Accumulation texture precision. 'balanced' uses half-float accumulation
    * where available. 'high' uses 32-bit float accumulation when the renderer
    * exposes float blending and linear filtering, then falls back through the
@@ -62,6 +96,15 @@ export interface HeatmapLayerOptions {
   aggregation?: boolean
   /** Aggregation grid cell size in px. Default radius / 4. */
   aggregationCellSize?: number
+  /**
+   * Source retention policy. 'retained' keeps every point for exact rebuilds.
+   * 'aggregate' incrementally folds append batches into a fixed Cloud-in-Cell
+   * grid, bounding retained memory by width, height, and aggregationCellSize.
+   * Aggregate storage supports append-only sum fields with decay 0 and fixed
+   * layer dimensions.
+   * Default 'retained'.
+   */
+  pointStorage?: HeatmapPointStorage
   /**
    * Run aggregation in a Web Worker. 'auto' uses a worker when available and
    * falls back to inline main-thread aggregation otherwise. Default 'auto'.
@@ -88,15 +131,18 @@ export interface HeatmapLayerOptions {
 export interface ResolvedHeatmapLayerOptions {
   width: number
   height: number
+  optimization: HeatmapOptimizationMode
   radius: number
   minZoom: number | undefined
   maxZoom: number | undefined
   gradient: HeatmapGradient
   maxIntensity: number | "auto"
+  toneMapping: HeatmapToneMapping
   accumulationPrecision: HeatmapAccumulationPrecision
   resolution: number | "adaptive"
   aggregation: boolean
   aggregationCellSize: number
+  pointStorage: HeatmapPointStorage
   worker: boolean | "auto"
   decay: number
   minOpacity: number
@@ -131,18 +177,31 @@ export function assertUnitInterval(name: string, value: number): void {
 export function resolveOptions(
   options: HeatmapLayerOptions,
 ): ResolvedHeatmapLayerOptions {
+  const optimization = options.optimization ?? "manual"
   const radius = options.radius ?? 25
-  const maxIntensity = options.maxIntensity ?? 10
-  const accumulationPrecision = options.accumulationPrecision ?? "balanced"
+  const maxIntensity =
+    options.maxIntensity ?? (optimization === "auto" ? "auto" : 10)
+  const toneMapping =
+    options.toneMapping ?? (optimization === "auto" ? "adaptive" : "linear")
+  const accumulationPrecision =
+    options.accumulationPrecision ??
+    (optimization === "auto" ? "high" : "balanced")
   const resolution = options.resolution ?? "adaptive"
   const aggregationCellSize =
     options.aggregationCellSize ?? Math.max(1, radius / 4)
+  const pointStorage = options.pointStorage ?? "retained"
   const decay = options.decay ?? 0
   const minOpacity = options.minOpacity ?? 0
   const { minZoom, maxZoom } = options
 
   assertPositiveFinite("width", options.width)
   assertPositiveFinite("height", options.height)
+  if (!["manual", "auto"].includes(optimization)) {
+    throw new RangeError("optimization must be 'manual' or 'auto'")
+  }
+  if (!["linear", "adaptive"].includes(toneMapping)) {
+    throw new RangeError("toneMapping must be 'linear' or 'adaptive'")
+  }
   assertPositiveFinite("radius", radius)
   if (minZoom !== undefined) {
     assertPositiveFinite("minZoom", minZoom)
@@ -154,13 +213,16 @@ export function resolveOptions(
     throw new RangeError("minZoom must be less than or equal to maxZoom")
   }
   assertPositiveFinite("aggregationCellSize", aggregationCellSize)
+  if (!["retained", "aggregate"].includes(pointStorage)) {
+    throw new RangeError(
+      "pointStorage must be 'retained' or 'aggregate'",
+    )
+  }
   if (typeof maxIntensity === "number") {
     assertPositiveFinite("maxIntensity", maxIntensity)
   }
   if (!["balanced", "high"].includes(accumulationPrecision)) {
-    throw new RangeError(
-      "accumulationPrecision must be 'balanced' or 'high'",
-    )
+    throw new RangeError("accumulationPrecision must be 'balanced' or 'high'")
   }
   if (typeof resolution === "number") {
     assertPositiveFinite("resolution", resolution)
@@ -173,20 +235,29 @@ export function resolveOptions(
   }
   assertUnitInterval("decay", decay)
   assertUnitInterval("minOpacity", minOpacity)
+  if (pointStorage === "aggregate" && decay !== 0) {
+    throw new RangeError("pointStorage 'aggregate' requires decay 0")
+  }
 
   return {
     width: options.width,
     height: options.height,
+    optimization,
     radius,
     minZoom,
     maxZoom,
     gradient: options.gradient ?? DEFAULT_GRADIENT,
     maxIntensity,
+    toneMapping,
     accumulationPrecision,
     resolution,
-    aggregation: options.aggregation ?? true,
+    aggregation:
+      pointStorage === "aggregate"
+        ? false
+        : options.aggregation ?? true,
     aggregationCellSize,
-    worker: options.worker ?? "auto",
+    pointStorage,
+    worker: pointStorage === "aggregate" ? false : options.worker ?? "auto",
     decay,
     minOpacity,
   }

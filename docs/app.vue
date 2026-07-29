@@ -12,6 +12,7 @@ const heatmap = new HeatmapLayer({
   width: app.screen.width,
   height: app.screen.height,
   radius: 40,
+  optimization: 'auto',
 })
 
 heatmap.setPoints([
@@ -28,6 +29,7 @@ const optionsCode = `import { HeatmapLayer } from 'pixi-heatmap'
 const heatmap = new HeatmapLayer({
   width: 800,
   height: 600,
+  optimization: 'auto',         // coordinate quality and throughput
   radius: 25,                   // kernel radius in px
   minZoom: 0.5,                 // cap zoom-out kernel growth
   maxZoom: 16,                  // cap zoom-in kernel shrinkage
@@ -39,6 +41,7 @@ const heatmap = new HeatmapLayer({
   maxIntensity: 'auto',         // or a fixed number
   resolution: 'adaptive',       // or 0.5 / 1 for a fixed scale
   aggregation: true,            // pre-aggregate nearby points
+  pointStorage: 'retained',     // or 'aggregate' for bounded append fields
   worker: 'auto',               // offload aggregation to a worker
   decay: 0,                     // > 0 fades old heat over time
   minOpacity: 0,                // floor for faint areas
@@ -69,12 +72,25 @@ app.ticker.add(() => {
   heatmap.update(app.renderer) // dirty-gated: cheap when nothing changed
 })`
 
-const manualViewCode = `import type { Application } from 'pixi.js'
+type InteractionDriver = 'manual' | 'viewport'
+
+const interactionDriver = ref<InteractionDriver>('viewport')
+
+const manualInteractionCode = `import { Application } from 'pixi.js'
 import { HeatmapLayer } from 'pixi-heatmap'
 
 declare const app: Application
-declare const heatmap: HeatmapLayer
+declare const worldPoints: { x: number; y: number; value?: number }[]
 // ---cut---
+const heatmap = new HeatmapLayer({
+  width: app.screen.width,
+  height: app.screen.height,
+  radius: 22,
+  minZoom: 0.5,
+  maxZoom: 20,
+  optimization: 'auto',
+})
+heatmap.setPoints(worldPoints)
 app.stage.addChild(heatmap)
 
 let drag: { x: number; y: number } | undefined
@@ -93,16 +109,18 @@ window.addEventListener('pointerup', () => {
 app.canvas.addEventListener('wheel', (event) => {
   if (!event.ctrlKey && !event.metaKey) return
   event.preventDefault()
-  const rect = app.canvas.getBoundingClientRect()
-  const x = ((event.clientX - rect.left) / rect.width) * app.screen.width
-  const y = ((event.clientY - rect.top) / rect.height) * app.screen.height
+  const bounds = app.canvas.getBoundingClientRect()
+  const x = ((event.clientX - bounds.left) / bounds.width) * app.screen.width
+  const y = ((event.clientY - bounds.top) / bounds.height) * app.screen.height
   heatmap.zoomBy(Math.exp(-event.deltaY * 0.0015), x, y)
 }, { passive: false })
 
-heatmap.rotateBy(Math.PI / 12, app.screen.width / 2, app.screen.height / 2)
-heatmap.setOpacity(0.75)`
+export const rotate = (radians: number) =>
+  heatmap.rotateBy(radians, app.screen.width / 2, app.screen.height / 2)
 
-const viewportCode = `import { Application } from 'pixi.js'
+app.ticker.add(() => heatmap.update(app.renderer))`
+
+const viewportInteractionCode = `import { Application } from 'pixi.js'
 import { HeatmapLayer } from 'pixi-heatmap'
 
 declare const app: Application
@@ -114,6 +132,8 @@ import { Viewport } from 'pixi-viewport'
 const WORLD_SCALE = 1 / 50 // 1 world unit = 50 projected meters
 const worldWidth = 41_000 * WORLD_SCALE
 const worldHeight = 40_000 * WORLD_SCALE
+const minZoom = 0.5
+const maxZoom = 80
 const viewport = new Viewport({
   screenWidth: app.screen.width,
   screenHeight: app.screen.height,
@@ -127,7 +147,7 @@ viewport
   .drag({ mouseButtons: 'middle' }) // touch pan still works
   .pinch()
   .wheel({ keyToPress: ['ControlLeft', 'MetaLeft'], trackpadPinch: true })
-  .clampZoom({ minScale: 0.5, maxScale: 80 })
+  .clampZoom({ minScale: minZoom, maxScale: maxZoom })
 
 // Keep the shared world in a GPU-friendly texture range.
 const scaledPoints = worldPoints.map((point) => ({
@@ -139,19 +159,10 @@ const heatmap = new HeatmapLayer({
   width: worldWidth,
   height: worldHeight,
   radius: 22,
-  minZoom: 1,
-  maxZoom: 20,
-  aggregation: false, // exact field stays stable through rapid zoom reversals
-  accumulationPrecision: 'high',
-  gradient: {
-    0: 'transparent',
-    0.004: 'blue',
-    0.016: 'cyan',
-    0.178: 'yellow',
-    1: 'red',
-  },
+  minZoom,
+  maxZoom,
+  optimization: 'auto',
   minOpacity: 0.12,
-  resolution: 1, // fixed scale keeps repeated zoom levels pixel-identical
 })
 heatmap.setPoints(scaledPoints)
 viewport.addChild(heatmap)
@@ -159,60 +170,6 @@ viewport.addChild(heatmap)
 // The layer follows pan, zoom and rotation through its worldTransform.
 app.ticker.add(() => heatmap.update(app.renderer))`
 
-const realworldCode = `import { Application, Container } from 'pixi.js'
-import { HeatmapLayer } from 'pixi-heatmap'
-
-const host = document.querySelector<HTMLElement>('#heatmap')!
-const app = new Application()
-await app.init({ resizeTo: host, backgroundAlpha: 0 })
-host.appendChild(app.canvas)
-
-const scene = new Container()
-app.stage.addChild(scene)
-
-// NYC taxi pickups: 150k little-endian f32 triples (nx, ny, value) in [0, 1],
-// pre-projected with a cos(latitude) aspect fix — see scripts/build-datasets.py
-// ---cut---
-const [buf, meta] = await Promise.all([
-  fetch('/data/nyc-taxi.bin').then((r) => r.arrayBuffer()),
-  fetch('/data/nyc-taxi.json').then((r) => r.json() as Promise<{ aspect: [number, number] }>),
-])
-const raw = new Float32Array(buf)
-const points = new Float32Array(raw.length)
-const world = { width: host.clientWidth, height: host.clientHeight }
-const [aspectWidth, aspectHeight] = meta.aspect
-const scale = Math.min(world.width / aspectWidth, world.height / aspectHeight)
-const offsetX = (world.width - aspectWidth * scale) / 2
-const offsetY = (world.height - aspectHeight * scale) / 2
-
-for (let i = 0; i < raw.length; i += 3) {
-  points[i] = offsetX + raw[i]! * aspectWidth * scale
-  points[i + 1] = offsetY + raw[i + 1]! * aspectHeight * scale
-  points[i + 2] = raw[i + 2]!
-}
-
-const heatmap = new HeatmapLayer({
-  width: world.width,
-  height: world.height,
-  radius: 13,
-  minZoom: 0.5,
-  maxZoom: 2,
-  minOpacity: 0.08,
-  maxIntensity: 'auto',
-  resolution: 'adaptive',
-  worker: true,
-})
-heatmap.setRaw(points) // 150k points, one typed-array upload
-scene.addChild(heatmap)
-
-function setDisplayZoom(zoom: 0.35 | 1 | 3) {
-  scene.pivot.set(world.width / 2, world.height / 2)
-  scene.position.set(world.width / 2, world.height / 2)
-  scene.scale.set(zoom)
-}
-
-setDisplayZoom(1)
-app.ticker.add(() => heatmap.update(app.renderer))`
 </script>
 
 <template>
@@ -227,9 +184,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
         </span>
         <nav class="ml-auto flex items-center gap-1 text-sm text-neutral-500 dark:text-neutral-400">
           <a href="#usage" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Usage</a>
-          <a href="#playground" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Playground</a>
-          <a href="#viewport" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Viewport</a>
-          <a href="#examples" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Examples</a>
+          <a href="#interaction" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">Interaction</a>
           <a href="#api" class="hidden rounded-md px-2.5 py-1.5 transition-colors hover:bg-neutral-100 hover:text-neutral-900 sm:block dark:hover:bg-neutral-800 dark:hover:text-neutral-100">API</a>
           <a
             href="https://github.com/alexzhang1030/pixi-heatmap"
@@ -249,7 +204,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           pixi-heatmap
         </h1>
         <p class="mt-3 text-lg leading-relaxed text-neutral-500 dark:text-neutral-400">
-          Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to billion-point streams.
+          Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to extreme streaming workloads.
         </p>
         <div class="mt-8">
           <ClientOnly>
@@ -298,80 +253,52 @@ app.ticker.add(() => heatmap.update(app.renderer))`
         </div>
       </section>
 
-      <!-- playground -->
-      <section id="playground" class="scroll-mt-20 py-8">
-        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Playground</h2>
-        <p class="mt-3 mb-4 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          Benchmark the live build: switch renderer backends, scale the NYC dataset from 1k to 150k points,
-          and toggle the worker, aggregation, and adaptive-resolution pipeline stages.
-        </p>
-        <ClientOnly>
-          <PlaygroundDemo />
-        </ClientOnly>
-        <h3 class="mt-8 text-base font-semibold text-neutral-900 dark:text-neutral-100">Built-in view controls</h3>
-        <p class="mt-2 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          The playground uses the layer directly on <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">app.stage</code>.
-          Parent-space anchors keep the point under the cursor stable during zoom and rotation, providing a compact interaction path for scenes that use Pixi alone.
-        </p>
-        <div class="mt-4">
-          <CodeBlock :code="manualViewCode" lang="ts" twoslash />
-        </div>
-      </section>
-
-      <!-- pixi-viewport -->
-      <section id="viewport" class="scroll-mt-20 py-8">
-        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">pixi-viewport</h2>
+      <!-- interaction drivers -->
+      <section id="interaction" class="scroll-mt-20 py-8">
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Interaction</h2>
         <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          Drop the layer into a
+          Choose direct Pixi transforms in Manual mode or
           <a href="https://github.com/davidfig/pixi-viewport" target="_blank" rel="noopener" class="underline decoration-neutral-300 underline-offset-2 hover:text-neutral-900 dark:decoration-neutral-600 dark:hover:text-neutral-100">pixi-viewport</a>
-          and it follows pan, zoom and rotation with zero configuration — the layer tracks its own
-          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">worldTransform</code>,
-          so no <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">setZoom()</code>
-          calls or event wiring are needed. Below, 150k NYC taxi pickups over a live tile map:
+          as the camera driver. Both paths render the same 150k NYC taxi pickups and preserve the same
+          screen-stable heat field across pan, zoom, and rotation:
           <kbd class="rounded border border-neutral-300 px-1 font-mono text-[11px] dark:border-neutral-700">⌘/Ctrl</kbd> + scroll
-          to zoom, middle-drag to pan (touch: drag and pinch).
+          to zoom, middle-drag to pan (touch: drag and pinch). The palette controls start from the library default,
+          update its four visible color stops live, and generate perceptually spaced random palettes.
         </p>
         <div class="mt-4">
           <ClientOnly>
-            <ViewportDemo />
+            <InteractionDemo v-model:driver="interactionDriver" />
           </ClientOnly>
         </div>
-        <div class="mt-4">
-          <CodeBlock :code="viewportCode" lang="ts" twoslash />
-        </div>
-      </section>
-
-      <!-- real-world examples -->
-      <section id="examples" class="scroll-mt-20 py-8">
-        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Real-world data</h2>
-        <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          Trip records, check-in logs, and POI extracts all reduce to
-          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">{ x, y, value }</code>.
-          The three zoom presets cross the configured 0.5×–2× kernel-compensation range, and the stats
-          row reports both the view scale and effective kernel zoom:
-        </p>
-        <div class="mt-4">
-          <ClientOnly>
-            <RealWorldDemo />
-          </ClientOnly>
-        </div>
-        <div class="mt-4">
-          <CodeBlock :code="realworldCode" lang="ts" twoslash />
+        <h3 class="mt-8 text-base font-semibold text-neutral-900 dark:text-neutral-100">
+          {{ interactionDriver === 'manual' ? 'Manual driver code' : 'pixi-viewport driver code' }}
+        </h3>
+        <div data-testid="interaction-code" class="mt-3">
+          <div v-show="interactionDriver === 'manual'" :data-active="interactionDriver === 'manual'">
+            <CodeBlock :code="manualInteractionCode" lang="ts" twoslash />
+          </div>
+          <div v-show="interactionDriver === 'viewport'" :data-active="interactionDriver === 'viewport'">
+            <CodeBlock :code="viewportInteractionCode" lang="ts" twoslash />
+          </div>
         </div>
       </section>
 
       <!-- streaming stress test -->
       <section id="stress" class="scroll-mt-20 py-8">
-        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">One billion points</h2>
+        <h2 class="text-xl font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">Extreme flow benchmark</h2>
         <p class="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-          Streaming stress test: raw points are sampled from NASA Black Marble night-lights density,
-          binned client-side into 0.5° cells, and re-fed to the layer as weighted points continuously —
-          the GPU sees O(cells), while ingestion runs at up to 1M points/frame until the counter
-          hits one billion. Pick a rate and watch it climb.
+          Each target is the total weight of one co-visible 1M, 100M, 1B, or 100B field.
+          Static mode prepares it through bulk
+          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">addPoints()</code>
+          batches, then holds the completed field. Dynamic mode rebuilds a moving field every frame through
+          <code class="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[13px] dark:bg-neutral-800">setRaw()</code>.
+          Weighted representatives encode repeated unit-point contributions, and a persistent Cloud-in-Cell grid
+          bounds retained CPU and GPU work. The card reports co-visible contributions, prepared representatives,
+          retained nodes, timing, throughput, and FPS separately.
         </p>
         <div class="mt-4">
           <ClientOnly>
-            <EarthDemo />
+            <FlowStressDemo />
           </ClientOnly>
         </div>
       </section>
@@ -384,6 +311,9 @@ app.ticker.add(() => heatmap.update(app.renderer))`
         <div class="mt-2 divide-y divide-neutral-100 dark:divide-neutral-800/70">
           <ApiEntry name="width" type="number">Width of the heatmap in pixels. Required.</ApiEntry>
           <ApiEntry name="height" type="number">Height of the heatmap in pixels. Required.</ApiEntry>
+          <ApiEntry name="optimization" type="'manual' | 'auto'" default-value="'manual'">
+            Coordinate precision, normalization, tone mapping, aggregation, Worker use, and resolution from camera range, data size, device capacity, transform activity, and frame time. Explicit options remain authoritative.
+          </ApiEntry>
           <ApiEntry name="radius" type="number" default-value="25">Kernel radius of each point, in pixels.</ApiEntry>
           <ApiEntry name="minZoom" type="number">
             Lower bound for the effective zoom used by kernel compensation and radius-derived aggregation.
@@ -395,10 +325,13 @@ app.ticker.add(() => heatmap.update(app.renderer))`
             Color ramp stops as offset → color, from 0 (cold) to 1 (hot).
           </ApiEntry>
           <ApiEntry name="maxIntensity" type="number | 'auto'" default-value="10">
-            Intensity mapped to the top of the ramp; <code class="font-mono text-[13px]">'auto'</code> fits it to the data.
+            Intensity mapped to the top of the ramp; auto optimization supplies <code class="font-mono text-[13px]">'auto'</code>.
+          </ApiEntry>
+          <ApiEntry name="toneMapping" type="'linear' | 'adaptive'" default-value="'linear'">
+            Transfer normalized density into the gradient. Auto optimization supplies adaptive peak compression so weak positive density stays visible.
           </ApiEntry>
           <ApiEntry name="accumulationPrecision" type="'balanced' | 'high'" default-value="'balanced'">
-            Prefer 32-bit float accumulation on devices with float blending and linear filtering, or use the balanced half-float path.
+            Auto optimization supplies high precision; capable devices use 32-bit float accumulation.
           </ApiEntry>
           <ApiEntry name="resolution" type="number | 'adaptive'" default-value="'adaptive'">
             Accumulation buffer scale; <code class="font-mono text-[13px]">'adaptive'</code> lowers it under load to hold frame rate.
@@ -408,6 +341,9 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           </ApiEntry>
           <ApiEntry name="aggregationCellSize" type="number" default-value="radius / 4">
             Use fixed weighted-centroid bins at this local-pixel cell size.
+          </ApiEntry>
+          <ApiEntry name="pointStorage" type="'retained' | 'aggregate'" default-value="'retained'">
+            Retain every source record, or incrementally fold append batches into a fixed Cloud-in-Cell grid whose memory depends on fixed layer bounds and aggregation cell size.
           </ApiEntry>
           <ApiEntry name="worker" type="boolean | 'auto'" default-value="'auto'">
             Offload aggregation to a Web Worker; <code class="font-mono text-[13px]">'auto'</code> uses one when the browser supports it.
@@ -424,6 +360,11 @@ app.ticker.add(() => heatmap.update(app.renderer))`
         </div>
 
         <h3 class="mt-10 font-mono text-sm font-semibold text-neutral-900 dark:text-neutral-100">Methods</h3>
+        <p class="mt-2 text-sm leading-6 text-neutral-600 dark:text-neutral-400">
+          <code class="font-mono text-[13px]">optimizationProfile</code> exposes the current heuristic and effective option decisions.
+          A bounded zoom span of at least 8× with up to 160,000 active points on a desktop-sized instance chunk selects direct splats at fixed full resolution. Other sources use radius-following aggregation and adaptive resolution.
+          The profile also reports the active tone-mapping exponent.
+        </p>
         <div class="mt-2 divide-y divide-neutral-100 dark:divide-neutral-800/70">
           <ApiEntry name="setPoints(points)" type="(points: HeatmapPoint[]) => void">
             Replace the dataset; each point is <code class="font-mono text-[13px]">{ x, y, value? }</code>
@@ -435,6 +376,15 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           </ApiEntry>
           <ApiEntry name="addPoint(point)" type="(point: HeatmapPoint) => void">
             Append a single point without replacing the dataset.
+          </ApiEntry>
+          <ApiEntry name="addPoints(points, count?)" type="(points: HeatmapPoint[] | Float32Array, count?: number) => void">
+            Append an object array or interleaved typed batch in one call. Aggregate point storage folds the batch into its persistent field during ingestion.
+          </ApiEntry>
+          <ApiEntry name="pointCount / totalWeight / renderPointCount" type="number">
+            Read the accepted representative count, summed contribution weight, and retained GPU splat count.
+          </ApiEntry>
+          <ApiEntry name="aggregateStorageBytes" type="number | null">
+            Read fixed-grid CPU storage in aggregate mode; retained mode reports null.
           </ApiEntry>
           <ApiEntry name="clear()" type="() => void">Remove all points.</ApiEntry>
           <ApiEntry name="moveTo(x, y) / moveBy(dx, dy)" type="(...values: number[]) => void">
@@ -460,7 +410,7 @@ app.ticker.add(() => heatmap.update(app.renderer))`
             Re-enable worldTransform tracking after a manual <code class="font-mono text-[13px]">setZoom()</code>.
           </ApiEntry>
           <ApiEntry name="resize(width, height)" type="(width: number, height: number) => void">
-            Resize the accumulation buffers.
+            Resize retained-source layers and their accumulation buffers. Aggregate point storage uses fixed dimensions and a new layer for a different size.
           </ApiEntry>
           <ApiEntry name="update(renderer)" type="(renderer: Renderer) => void">
             Flush pending changes to the GPU; dirty-gated, call every frame.

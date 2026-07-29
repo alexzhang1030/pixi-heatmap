@@ -31,12 +31,18 @@ out vec4 finalColor;
 uniform sampler2D uIntensity;
 uniform sampler2D uLut;
 uniform float uMax;
+uniform float uToneMappingExponent;
 
 void main() {
     vec4 intensity = texture(uIntensity, vUv);
     float density = intensity.r;
+    float normalized = clamp(density / uMax, 0.0, 1.0);
+    float mapped = normalized;
+    if (uToneMappingExponent < 0.999999) {
+        mapped = pow(normalized, uToneMappingExponent);
+    }
 
-    vec4 color = texture(uLut, vec2(clamp(density / uMax, 0.0, 1.0), 0.5));
+    vec4 color = texture(uLut, vec2(mapped, 0.5));
     vec4 premultiplied = vec4(color.rgb * color.a, color.a);
 
     finalColor = premultiplied * vColor;
@@ -59,6 +65,7 @@ struct LocalUniforms {
 
 struct ColorizeUniforms {
     uMax: f32,
+    uToneMappingExponent: f32,
 }
 
 @group(0) @binding(0) var<uniform> globalUniforms: GlobalUniforms;
@@ -100,11 +107,16 @@ fn mainFrag(
 ) -> @location(0) vec4<f32> {
     let intensity = textureSample(uIntensity, uIntensitySampler, uv);
     let density = intensity.r;
+    let normalized = clamp(density / colorizeUniforms.uMax, 0.0, 1.0);
+    var mapped = normalized;
+    if (colorizeUniforms.uToneMappingExponent < 0.999999) {
+        mapped = pow(normalized, colorizeUniforms.uToneMappingExponent);
+    }
 
     let color = textureSample(
         uLut,
         uLutSampler,
-        vec2<f32>(clamp(density / colorizeUniforms.uMax, 0.0, 1.0), 0.5),
+        vec2<f32>(mapped, 0.5),
     );
     let premultiplied = vec4<f32>(color.rgb * color.a, color.a);
 
@@ -118,6 +130,7 @@ export interface ColorizeMeshOptions {
   lut: Texture
   intensity: Texture
   max?: number
+  toneMappingExponent?: number
 }
 
 /**
@@ -135,6 +148,10 @@ export class ColorizeMesh {
   constructor(options: ColorizeMeshOptions) {
     this._uniforms = new UniformGroup({
       uMax: { value: options.max ?? 10, type: "f32" },
+      uToneMappingExponent: {
+        value: options.toneMappingExponent ?? 1,
+        type: "f32",
+      },
     })
     this._geometry = new MeshGeometry({
       positions: new Float32Array(8),
@@ -179,6 +196,14 @@ export class ColorizeMesh {
 
   set max(value: number) {
     this._uniforms.uniforms.uMax = value
+  }
+
+  get toneMappingExponent(): number {
+    return this._uniforms.uniforms.uToneMappingExponent as number
+  }
+
+  set toneMappingExponent(value: number) {
+    this._uniforms.uniforms.uToneMappingExponent = value
   }
 
   resize(width: number, height: number): void {

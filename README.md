@@ -35,6 +35,7 @@ const heatmap = new HeatmapLayer({
   radius: 40,
   minZoom: 0.5,
   maxZoom: 16,
+  optimization: 'auto',
 });
 
 heatmap.setPoints([
@@ -63,6 +64,24 @@ app.ticker.add(() => {
 });
 ```
 
+Bounded-memory aggregate fields:
+
+```ts
+const heatmap = new HeatmapLayer({
+  width: 720,
+  height: 380,
+  radius: 5,
+  aggregationCellSize: 2,
+  pointStorage: 'aggregate',
+  maxIntensity: 1_000_000,
+});
+
+// Interleaved x, y, weight triples. A weight of 25,000 represents
+// 25,000 coincident unit-point contributions in the summed field.
+heatmap.addPoints(batch, batch.length / 3);
+heatmap.update(app.renderer);
+```
+
 Manual view controls with Pixi alone:
 
 ```ts
@@ -85,15 +104,18 @@ heatmap.rotateTo(0);
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `width`, `height` | `number` | — | Layer size in pixels. **Required.** |
+| `optimization` | `'manual' \| 'auto'` | `'manual'` | Auto coordinates precision, normalization, tone mapping, aggregation, Worker use, and resolution. Explicit options override their individual decisions. |
 | `radius` | `number` | `25` | Kernel radius in px. |
 | `minZoom` | `number` | unset | Lower bound for effective kernel compensation and radius-derived aggregation. |
 | `maxZoom` | `number` | unset | Upper bound for effective kernel compensation and radius-derived aggregation. |
 | `gradient` | `Record<number, string>` | blue → cyan → yellow → red | Color ramp stops (offsets 0–1). |
-| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. `'auto'` calibrates snapshot-keyed, accumulation-format-aware kernel peaks across radius; full aggregation workers return the five calibration samples with their result. |
-| `accumulationPrecision` | `'balanced' \| 'high'` | `'balanced'` | High precision prefers 32-bit float accumulation when the renderer exposes float blending and linear filtering, then falls back through the balanced formats. |
+| `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. Auto optimization supplies `'auto'`, which calibrates snapshot-keyed, accumulation-format-aware kernel peaks across radius. |
+| `toneMapping` | `'linear' \| 'adaptive'` | `'linear'` | Gradient transfer curve. Auto optimization supplies `'adaptive'`, which compresses dominant peaks and lifts valid weak density. |
+| `accumulationPrecision` | `'balanced' \| 'high'` | `'balanced'` | Auto optimization supplies `'high'`; high precision prefers 32-bit float accumulation when the renderer exposes float blending and linear filtering, then falls back through the balanced formats. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Keep up to 12,000 active radius-following points as direct raw splats, blend gradually through 20,000 points, then use a continuous bilinear grid with sparse outlier support. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
+| `pointStorage` | `'retained' \| 'aggregate'` | `'retained'` | Retain every source record, or fold append batches into a fixed Cloud-in-Cell grid with bounded memory and fixed layer dimensions. |
 | `aggregationMode` | `'sum'` | `'sum'` | Combine overlapping point values by summation. |
 | `worker` | `boolean \| 'auto'` | `'auto'` | Offload aggregation to a Web Worker; falls back to inline. |
 | `decay` | `number` | `0` | Per-frame fade factor for streaming/trails (0 = off, no ping-pong RT allocated). |
@@ -101,10 +123,16 @@ heatmap.rotateTo(0);
 
 ### Methods
 
-`setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `clear()` · `moveTo(x, y)` · `moveBy(dx, dy)` · `zoomTo(scale, anchorX?, anchorY?)` · `zoomBy(factor, anchorX?, anchorY?)` · `rotateTo(radians, anchorX?, anchorY?)` · `rotateBy(delta, anchorX?, anchorY?)` · `setOpacity(opacity)` · `setZoom(zoom)` (kernel compensation) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
+`setPoints(points)` · `setRaw(interleavedFloat32, count?)` · `addPoint(point)` · `addPoints(pointsOrInterleavedFloat32, count?)` · `clear()` · `moveTo(x, y)` · `moveBy(dx, dy)` · `zoomTo(scale, anchorX?, anchorY?)` · `zoomBy(factor, anchorX?, anchorY?)` · `rotateTo(radians, anchorX?, anchorY?)` · `rotateBy(delta, anchorX?, anchorY?)` · `setOpacity(opacity)` · `setZoom(zoom)` (kernel compensation) · `resumeAutoZoom()` · `setRadius(r)` · `setGradient(g)` · `setMaxIntensity(v)` · `setMinOpacity(v)` · `resize(w, h)` · `update(renderer)` (call every frame, or `attach(renderer)` once for the prerender hook) · `destroy()`
+
+`optimizationProfile` reports the current effective mode, heuristic strategy, precision request, normalization mode, tone-mapping mode and exponent, aggregation choice, resolution policy, and Worker policy.
+`pointCount`, `totalWeight`, `renderPointCount`, and `aggregateStorageBytes` report accepted representatives, summed contribution weight, retained GPU splats, and aggregate CPU storage.
+
+The current auto heuristic selects `wide-range-quality` for a bounded zoom span of at least 8×, up to 160,000 active points, and a desktop-sized instance chunk. This profile uses direct splats and fixed full resolution. Other sources select `adaptive-throughput`, which uses radius-following aggregation and adaptive resolution. Auto tone mapping compares the rendered peak with the geometric mean of positive source weights, then applies a monotonic power curve from a 16× soft start. `setPoints()` and `setRaw()` refresh the decision; append streams retain one profile for their source lifetime.
 
 Points are `{ x: number; y: number; value?: number }` (`value` defaults to 1). Coordinates and values must remain finite after Float32 encoding, values are non-negative, and zero-value records are discarded.
 `setRaw` accepts allocation-light interleaved `(x, y, weight)` triples with the same constraints.
+Aggregate point storage fixes the layer dimensions and ignores contributions outside those bounds; create a new layer when the dimensions change.
 View anchors use the layer parent's coordinates; a layer on `app.stage` accepts canvas coordinates directly.
 `minZoom` and `maxZoom` clamp the effective zoom reported by `heatmap.zoom`; viewport and layer display transforms continue through their full range. This caps the derived kernel radius and aggregation cell size during extreme zoom.
 Automatic kernel compensation assumes uniform display scaling, including rotation. With non-uniform scale or skew, compensation follows the transformed local x-axis magnitude.
@@ -121,15 +149,15 @@ The WebGPU target-format integration is validated with PixiJS 8.19. Runtime star
 
 ## Performance
 
-The docs playground exercises 1k–150k points and reports the CPU time spent inside `heatmap.update()`. Its steady-state reading describes a populated, dirty-gated field. `scripts/verify-draw-calls.mjs` separately validates the 500k-point desktop direct path with `aggregation: false` and `worker: false`: one splat draw plus one colorize draw.
+The Interaction demo offers Manual and pixi-viewport camera drivers over the same 149,994-point NYC source. Both use `optimization: 'auto'`, the public default gradient, live color-stop editing, and random palette generation. The bounded camera selects the exact high-precision direct path with a fixed accumulation resolution, preserving density detail across rapid zoom reversals.
 
-The pixi-viewport demo uses the exact high-precision direct path with a fixed accumulation resolution for deterministic rapid zoom reversals and preserved density detail across its wide camera range. Playground and real-world demos exercise aggregation, Worker behavior, and adaptive resolution over bounded zoom ranges.
+The Extreme flow benchmark renders one co-visible field with a selectable total weight of 1M, 100M, 1B, or 100B unit-point contributions. Static mode prepares the field through bulk `addPoints()` batches and then holds it. Dynamic mode replaces a moving field every frame through `setRaw()`. Weighted representatives encode repeated unit points at their generated coordinates, while persistent Cloud-in-Cell nodes bound retained CPU/GPU work. The card reports co-visible contributions, processed representatives, retained nodes, generation cost, layer update cost, FPS, and throughput independently.
 
-At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×; `rgba32float` uses twice those amounts. Point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata; the LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
+At 1920×1080, one `rgba16float` RT uses about 15.82 MiB at 1.0×, 3.96 MiB at 0.5×, and 0.99 MiB at 0.25×; `rgba32float` uses twice those amounts. Retained point storage uses 12 B/point on the CPU, 12 B/point for master GPU instances, and 4 B/point for decay-age metadata. Aggregate point storage retains a fixed grid sized by `width × height ÷ aggregationCellSize²`; the 720×380 benchmark at cell size 2 retains about 3.84 MiB of CPU data and scratch while logical contribution count grows. The LUT uses 1 KiB. In-flight worker aggregation uses one 12 B/point buffer for raw/centroid jobs or one 24 B/point buffer for continuous jobs, with returned buffers retained under a 64 MiB cap. Aggregation scratch, result pools, and staging capacity add data-dependent CPU/GPU memory. Master buffers grow geometrically and shrink after a fourfold dataset reduction. Decay allocates a second RT when `decay > 0`.
 
-## Docs & playground
+## Docs
 
-The `docs/` workspace is a Nuxt 4.5 SSR site with live demos and a benchmark playground (backend toggle, 1k–150k points, worker/aggregation/adaptive switches, FPS readout):
+The `docs/` workspace is a Nuxt 4.5 SSR site centered on the live Interaction drivers, focused Manual and pixi-viewport source examples, the Extreme flow benchmark, and the public API:
 
 ```
 pnpm install
@@ -144,15 +172,15 @@ pnpm build        # tsdown (ESM + oxc-based d.ts)
 pnpm typecheck    # tsc --noEmit (TypeScript 7, native)
 pnpm lint         # oxlint
 pnpm test         # vitest — data layer, gradient, aggregation, adaptive controller
-node scripts/verify-heatmap.mjs   # headless-Chrome e2e: both backends, pixel readback
-node scripts/verify-draw-calls.mjs # 500k direct path: one splat draw + one colorize draw
-node scripts/stress-heatmap.mjs   # playground static + trail-mode stress, saves screenshots
-node scripts/check-playground-zoom-extremes.mjs webgl # min/fit zoom retain the red endpoint
 pnpm docs:check-cursor             # homepage cursor alignment at DPR 2
-pnpm docs:check-zoom-flicker       # adjacent-frame luminance continuity during wheel zoom
+pnpm docs:check-page-focus         # focused navigation and fully visible interaction source
+pnpm docs:check-interaction-drivers # Manual and pixi-viewport camera contracts
 pnpm docs:check-viewport-zoom-flicker # 150k pixi-viewport fast round-trip continuity
-pnpm docs:check-zoom-bounds        # viewport scale stays independent from effective zoom bounds
-pnpm docs:check-realworld          # real-world stacking, shared zoom transform, clamp bounds, pixels
+pnpm docs:check-interaction-palette   # default, editable, random, and responsive palette controls
+pnpm docs:check-dynamic-range         # dominant hotspot keeps weak data visible on both backends
+pnpm docs:check-flow-stress           # static/dynamic co-visible 100B field on WebGL and WebGPU
+pnpm docs:check-update-metric-format # fixed two-decimal update-time labels
+pnpm docs:check-zoom-bounds           # viewport scale stays independent from effective zoom bounds
 ```
 
 ## Credits

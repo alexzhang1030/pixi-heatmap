@@ -9,7 +9,10 @@ const subsetCount = Number.parseInt(process.argv[5] ?? "16384", 10)
 const cycles = Number.parseInt(process.argv[6] ?? "6", 10)
 const repeatBudget = Number.parseFloat(process.argv[7] ?? "0.02")
 const route = process.argv[8] ?? "roundtrip"
-const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#viewport"
+const zoomFrames = Number.parseInt(process.argv[9] ?? "14", 10)
+const settleFrames = Number.parseInt(process.argv[10] ?? "24", 10)
+const wheelDelta = Number.parseFloat(process.argv[11] ?? "25")
+const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#interaction"
 
 if (!["auto", "direct", "fixed", "subset"].includes(mode)) {
   throw new Error(`invalid mode: ${mode}`)
@@ -28,6 +31,15 @@ if (!Number.isFinite(repeatBudget) || repeatBudget <= 0) {
 }
 if (!["roundtrip", "zoom-in"].includes(route)) {
   throw new Error(`invalid route: ${route}`)
+}
+if (!Number.isSafeInteger(zoomFrames) || zoomFrames <= 0) {
+  throw new Error(`invalid zoom frame count: ${process.argv[9]}`)
+}
+if (!Number.isSafeInteger(settleFrames) || settleFrames <= 0) {
+  throw new Error(`invalid settle frame count: ${process.argv[10]}`)
+}
+if (!Number.isFinite(wheelDelta) || wheelDelta <= 0) {
+  throw new Error(`invalid wheel delta: ${process.argv[11]}`)
 }
 
 const browser = await puppeteer.launch({
@@ -61,7 +73,7 @@ try {
   })
   await page.evaluate(() => {
     document
-      .querySelector("#viewport")
+      .querySelector("#interaction")
       ?.scrollIntoView({ block: "start", behavior: "instant" })
   })
   await page.waitForFunction(
@@ -135,7 +147,13 @@ try {
   }
 
   const report = await page.evaluate(
-    async (cycleCount, gestureRoute) => {
+    async (
+      cycleCount,
+      gestureRoute,
+      requestedZoomFrames,
+      requestedSettleFrames,
+      requestedWheelDelta,
+    ) => {
       const { app, heatmap, viewport } = globalThis.__hm
       const canvas = app.canvas
       const gl = app.renderer.gl
@@ -144,8 +162,8 @@ try {
       const centerY = rect.top + rect.height / 2
       const pixels = new Uint8Array(canvas.width * canvas.height * 4)
       const samples = []
-      const zoomFrames = 14
-      const settleFrames = 24
+      const zoomFrames = requestedZoomFrames
+      const settleFrames = requestedSettleFrames
       const gestureFrames =
         gestureRoute === "zoom-in" ? zoomFrames : zoomFrames * 2 * cycleCount
       const totalFrames = gestureFrames + settleFrames
@@ -295,8 +313,8 @@ try {
               new WheelEvent("wheel", {
                 deltaY:
                   gestureRoute === "zoom-in" || directionFrame < zoomFrames
-                    ? -25
-                    : 25,
+                    ? -requestedWheelDelta
+                    : requestedWheelDelta,
                 clientX: centerX,
                 clientY: centerY,
                 ctrlKey: true,
@@ -316,6 +334,8 @@ try {
 
       return {
         pointCount: heatmap._store.count,
+        optimizationProfile: heatmap.optimizationProfile,
+        zoomBounds: globalThis.__hm.zoomBounds,
         canvasSize: [canvas.width, canvas.height],
         gestureFrames,
         samples,
@@ -323,6 +343,9 @@ try {
     },
     cycles,
     route,
+    zoomFrames,
+    settleFrames,
+    wheelDelta,
   )
 
   const pulses = []
@@ -382,6 +405,13 @@ try {
   const settledScaleResidual = Math.abs(
     settled.viewportScale - gestureEnd.viewportScale,
   )
+  const zoomBoundResidual =
+    route === "zoom-in"
+      ? Math.max(
+          Math.abs(settled.viewportScale - report.zoomBounds.max),
+          Math.abs(settled.heatmapZoom - report.zoomBounds.max),
+        ) / report.zoomBounds.max
+      : 0
   const minimumActiveRatio =
     Math.min(...report.samples.map((sample) => sample.activePixels)) /
     Math.max(1, baseline.activePixels)
@@ -393,7 +423,11 @@ try {
     mode,
     cycles,
     route,
+    zoomFrames,
+    settleFrames,
+    wheelDelta,
     pointCount: report.pointCount,
+    optimizationProfile: report.optimizationProfile,
     canvasSize: report.canvasSize,
     pulseBudget,
     peakPulse,
@@ -402,6 +436,7 @@ try {
     peakSettlingResidual,
     settledLumaResidual,
     settledScaleResidual,
+    zoomBoundResidual,
     settledSnapshotFinal: settled.snapshotFinal,
     settledAggregationPending: settled.aggregationPending,
     settledNormalizationPending: settled.normalizationPending,
@@ -448,6 +483,11 @@ try {
       `viewport zoom failed to return to baseline: luma=${settledLumaResidual}, scale=${settledScaleResidual}`,
     )
   }
+  if (zoomBoundResidual > 1e-6) {
+    throw new Error(
+      `viewport zoom-in route missed the configured maximum: residual=${zoomBoundResidual}`,
+    )
+  }
   if (
     !settled.snapshotFinal ||
     settled.aggregationPending ||
@@ -463,6 +503,17 @@ try {
   if (resolutionScales.length !== 1) {
     throw new Error(
       `viewport zoom changed accumulation resolution: ${resolutionScales.join(", ")}`,
+    )
+  }
+  if (
+    mode === "auto" &&
+    (report.optimizationProfile.mode !== "auto" ||
+      report.optimizationProfile.strategy !== "wide-range-quality" ||
+      report.optimizationProfile.aggregation !== false ||
+      report.optimizationProfile.resolution !== 1)
+  ) {
+    throw new Error(
+      `viewport auto optimization selected ${JSON.stringify(report.optimizationProfile)}`,
     )
   }
   if (browserErrors.length > 0) {

@@ -27,5 +27,10 @@ export type {
   HeatmapAggregationMode,
   HeatmapGradient,
   HeatmapLayerOptions,
+  HeatmapOptimizationMode,
+  HeatmapOptimizationProfile,
+  HeatmapOptimizationStrategy,
   HeatmapPoint,
+  HeatmapPointStorage,
+  HeatmapToneMapping,
 } from "./types"

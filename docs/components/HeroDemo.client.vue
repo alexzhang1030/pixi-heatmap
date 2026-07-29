@@ -125,8 +125,8 @@ onMounted(async () => {
       el.removeEventListener('pointermove', onPointerMove)
       el.removeEventListener('pointerleave', onPointerLeave)
       delete (window as unknown as { __hero?: unknown }).__hero
-      // NOTE: `true` would release pixi's global resource pools and crash the
-      // playground demo's app — keep the release scoped to this renderer.
+      // Pixi resource pools are shared across the live demos, so keep the
+      // release scoped to this renderer.
       app.destroy({ removeView: true }, { children: true })
     }
   } catch {

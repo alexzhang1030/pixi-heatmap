@@ -11,7 +11,7 @@ await page.goto('http://localhost:3000/', { waitUntil: 'domcontentloaded', timeo
 await new Promise((r) => setTimeout(r, 10_000))
 
 await page.evaluate(() => {
-  const el = document.querySelector('#viewport .overflow-hidden')
+  const el = document.querySelector('#interaction .overflow-hidden')
   window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 16, behavior: 'instant' })
 })
 await new Promise((r) => setTimeout(r, 3000))
@@ -50,7 +50,7 @@ await page.evaluate(() => {
     // layer-local → world: layer is positioned at (-worldW/2, -worldH/2) inside the viewport
     const world = { x: lx + heatmap.x, y: ly + heatmap.y }
     const screen = viewport.toGlobal(world)
-    const rect = document.querySelector('#viewport canvas').getBoundingClientRect()
+    const rect = document.querySelector('#interaction canvas').getBoundingClientRect()
     marker.style.left = `${rect.left + screen.x}px`
     marker.style.top = `${rect.top + screen.y}px`
     requestAnimationFrame(track)
@@ -72,7 +72,7 @@ async function zoomAt(x, y, ticks, name) {
   console.log(name, 'zoom =', s.toFixed(4))
 }
 
-const box = await (await page.$('#viewport canvas')).boundingBox()
+const box = await (await page.$('#interaction canvas')).boundingBox()
 const cx = box.x + box.width / 2
 const cy = box.y + box.height / 2
 

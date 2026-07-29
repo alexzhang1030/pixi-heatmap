@@ -1,14 +1,14 @@
-import puppeteer from 'puppeteer-core'
+import puppeteer from "puppeteer-core"
 
-import { CHROME } from './lib/browser.mjs'
+import { CHROME } from "./lib/browser.mjs"
 
-const docsUrl = process.env.DOCS_URL ?? 'http://127.0.0.1:3000/#viewport'
+const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#interaction"
 const screenshotPath = process.env.SCREENSHOT_PATH
-const backend = process.argv[4] ?? process.env.BACKEND ?? 'webgl'
-const maxRedShare = Number.parseFloat(process.argv[2] ?? '0.03')
-const minRedPixels = Number.parseInt(process.argv[3] ?? '8', 10)
+const backend = process.argv[4] ?? process.env.BACKEND ?? "webgl"
+const maxRedShare = Number.parseFloat(process.argv[2] ?? "0.03")
+const minRedPixels = Number.parseInt(process.argv[3] ?? "8", 10)
 
-if (!['webgl', 'webgpu'].includes(backend)) {
+if (!["webgl", "webgpu"].includes(backend)) {
   throw new Error(`invalid backend: ${backend}`)
 }
 if (!Number.isFinite(maxRedShare) || maxRedShare <= 0 || maxRedShare >= 1) {
@@ -20,28 +20,28 @@ if (!Number.isSafeInteger(minRedPixels) || minRedPixels <= 0) {
 
 const browser = await puppeteer.launch({
   executablePath: CHROME,
-  headless: 'new',
-  args: ['--window-size=1280,1000'],
+  headless: "new",
+  args: ["--window-size=1280,1000"],
 })
 const page = await browser.newPage()
 const browserErrors = []
 
 await page.setViewport({ width: 1280, height: 1000 })
-page.on('console', (message) => {
+page.on("console", (message) => {
   if (
-    message.type() === 'error' &&
-    !message.text().includes('`--localstorage-file` was provided without')
+    message.type() === "error" &&
+    !message.text().includes("`--localstorage-file` was provided without")
   ) {
     browserErrors.push(`[console] ${message.text()}`)
   }
 })
-page.on('pageerror', (error) => {
+page.on("pageerror", (error) => {
   browserErrors.push(`[pageerror] ${error.message}`)
 })
 
 try {
   await page.goto(docsUrl, {
-    waitUntil: 'networkidle2',
+    waitUntil: "networkidle2",
     timeout: 60_000,
   })
   await page.waitForFunction(() => globalThis.__hm?.heatmap, {
@@ -49,20 +49,19 @@ try {
   })
   await page.evaluate(() => {
     document
-      .querySelector('#viewport')
-      ?.scrollIntoView({ block: 'start', behavior: 'instant' })
+      .querySelector("#interaction")
+      ?.scrollIntoView({ block: "start", behavior: "instant" })
   })
-  if (backend === 'webgpu') {
+  if (backend === "webgpu") {
     await page.evaluate(() => {
-      const button = [...document.querySelectorAll('#viewport button')].find(
-        (candidate) =>
-          candidate.textContent?.trim().toLowerCase() === 'webgpu',
+      const button = [...document.querySelectorAll("#interaction button")].find(
+        (candidate) => candidate.textContent?.trim().toLowerCase() === "webgpu",
       )
 
       button?.click()
     })
     await page.waitForFunction(
-      () => globalThis.__hm?.app?.renderer?.name === 'webgpu',
+      () => globalThis.__hm?.app?.renderer?.name === "webgpu",
       { timeout: 60_000 },
     )
   }
@@ -105,8 +104,8 @@ try {
         image.onerror = reject
       })
 
-      const readback = document.createElement('canvas')
-      const context = readback.getContext('2d', { willReadFrequently: true })
+      const readback = document.createElement("canvas")
+      const context = readback.getContext("2d", { willReadFrequently: true })
 
       readback.width = image.naturalWidth
       readback.height = image.naturalHeight
@@ -153,12 +152,12 @@ try {
     }
 
     await nextFrames()
-    const fit = await sample('fit')
+    const fit = await sample("fit")
 
     viewport.setZoom(fitScale * 0.6, true)
     viewport.moveCenter(0, 0)
     await nextFrames(8)
-    const minimum = await sample('minimum')
+    const minimum = await sample("minimum")
 
     for (const [child, visible] of visibility) child.visible = visible
     await nextFrames(4)
@@ -166,8 +165,9 @@ try {
     return {
       backend: app.renderer.name,
       format: heatmap._format,
+      optimizationProfile: heatmap.optimizationProfile,
       float32Blendable:
-        app.renderer.gpu?.device?.features?.has('float32-blendable') ?? null,
+        app.renderer.gpu?.device?.features?.has("float32-blendable") ?? null,
       pointCount: heatmap._store.count,
       fit,
       minimum,
@@ -177,16 +177,26 @@ try {
   console.log(JSON.stringify(report, null, 2))
 
   if (screenshotPath) {
-    const canvas = await page.$('#viewport canvas')
+    const canvas = await page.$("#interaction canvas")
 
-    if (!canvas) throw new Error('viewport canvas is missing')
+    if (!canvas) throw new Error("viewport canvas is missing")
     await canvas.screenshot({ path: screenshotPath })
   }
   if (browserErrors.length > 0) {
-    throw new Error(`browser errors: ${browserErrors.join(' | ')}`)
+    throw new Error(`browser errors: ${browserErrors.join(" | ")}`)
   }
-  if (report.format !== 'rgba32float') {
+  if (report.format !== "rgba32float") {
     throw new Error(`viewport high precision fell back to ${report.format}`)
+  }
+  if (
+    report.optimizationProfile.mode !== "auto" ||
+    report.optimizationProfile.strategy !== "wide-range-quality" ||
+    report.optimizationProfile.aggregation !== false ||
+    report.optimizationProfile.resolution !== 1
+  ) {
+    throw new Error(
+      `viewport auto optimization selected ${JSON.stringify(report.optimizationProfile)}`,
+    )
   }
   if (report.minimum.redPixels < minRedPixels) {
     throw new Error(
@@ -203,7 +213,7 @@ try {
     report.minimum.colorBucketCount < 20
   ) {
     throw new Error(
-      'viewport minimum zoom lost color depth or changed its hot-end ratio',
+      "viewport minimum zoom lost color depth or changed its hot-end ratio",
     )
   }
 } finally {

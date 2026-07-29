@@ -7,7 +7,7 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 await page.setViewport({ width: 900, height: 900 });
 page.on('pageerror', (e) => console.log('[pageerror]', e.message));
-await page.goto('http://localhost:3000/#viewport', { waitUntil: 'networkidle0', timeout: 60000 });
+await page.goto('http://localhost:3000/#interaction', { waitUntil: 'networkidle0', timeout: 60000 });
 await new Promise((r) => setTimeout(r, 2500));
 
 const seq = await page.evaluate(async () => {

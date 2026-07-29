@@ -102,4 +102,24 @@ describe("HeatmapLayer point validation", () => {
 
     layer.destroy()
   })
+
+  it("keeps aggregate storage unchanged when a batch fails validation", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      pointStorage: "aggregate",
+      aggregationCellSize: 4,
+    })
+
+    layer.addPoints(new Float32Array([10, 20, 3]))
+
+    expect(() =>
+      layer.addPoints(
+        new Float32Array([30, 40, 2, Number.NaN, 60, 1]),
+      ),
+    ).toThrow(/x.*Float32/)
+    expect(layer.pointCount).toBe(1)
+
+    layer.destroy()
+  })
 })

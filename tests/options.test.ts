@@ -9,6 +9,168 @@ DOMAdapter.set({
 } as never)
 
 describe("HeatmapLayer option validation", () => {
+  it("applies opt-in quality defaults through the public optimization profile", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      optimization: "auto",
+    })
+
+    expect(layer.optimizationProfile).toEqual({
+      mode: "auto",
+      strategy: "adaptive-throughput",
+      accumulationPrecision: "high",
+      maxIntensity: "auto",
+      toneMapping: "adaptive",
+      toneMappingExponent: 1,
+      aggregation: true,
+      resolution: "adaptive",
+      worker: "auto",
+      pointStorage: "retained",
+    })
+
+    layer.destroy()
+  })
+
+  it("selects the wide-range quality profile on dataset replacement", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      minZoom: 1,
+      maxZoom: 40,
+      optimization: "auto",
+    })
+
+    layer.setRaw(new Float32Array([50, 50, 1]))
+
+    expect(layer.optimizationProfile).toMatchObject({
+      mode: "auto",
+      strategy: "wide-range-quality",
+      aggregation: false,
+      resolution: 1,
+    })
+
+    layer.destroy()
+  })
+
+  it("keeps explicit options authoritative in auto mode", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      minZoom: 1,
+      maxZoom: 40,
+      optimization: "auto",
+      accumulationPrecision: "balanced",
+      maxIntensity: 25,
+      toneMapping: "linear",
+      aggregation: true,
+      resolution: 0.5,
+      worker: false,
+      pointStorage: "retained",
+    })
+
+    layer.setRaw(new Float32Array([50, 50, 1]))
+
+    expect(layer.optimizationProfile).toEqual({
+      mode: "auto",
+      strategy: "wide-range-quality",
+      accumulationPrecision: "balanced",
+      maxIntensity: 25,
+      toneMapping: "linear",
+      toneMappingExponent: 1,
+      aggregation: true,
+      resolution: 0.5,
+      worker: false,
+      pointStorage: "retained",
+    })
+
+    layer.destroy()
+  })
+
+  it("configures bounded aggregate point storage", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      pointStorage: "aggregate",
+      aggregationCellSize: 4,
+      optimization: "auto",
+    })
+
+    expect(layer.optimizationProfile).toMatchObject({
+      pointStorage: "aggregate",
+      aggregation: false,
+      worker: false,
+    })
+    expect(layer.aggregateStorageBytes).toBeGreaterThan(0)
+    layer.destroy()
+  })
+
+  it("requires a persistent sum field for aggregate point storage", () => {
+    expect(
+      () =>
+        new HeatmapLayer({
+          width: 100,
+          height: 100,
+          pointStorage: "aggregate",
+          decay: 0.1,
+        }),
+    ).toThrow(/pointStorage.*decay 0/)
+  })
+
+  it("lifts weak density when auto optimization sees a dominant peak", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      minZoom: 1,
+      maxZoom: 8,
+      optimization: "auto",
+      maxIntensity: 16_384,
+    })
+    const points = new Float32Array(64 * 3)
+
+    points[2] = 16_384
+    for (let index = 1; index < 64; index++) {
+      points[index * 3] = index
+      points[index * 3 + 1] = index
+      points[index * 3 + 2] = 1
+    }
+    layer.setRaw(points)
+
+    const profile = layer.optimizationProfile
+
+    expect(profile.toneMapping).toBe("adaptive")
+    expect(profile.toneMappingExponent).toBeLessThan(1)
+    expect(Math.pow(1 / 16_384, profile.toneMappingExponent)).toBeGreaterThan(
+      0.05,
+    )
+
+    layer.destroy()
+  })
+
+  it("keeps adaptive tone mapping stable around one tiny noise value", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      optimization: "auto",
+      maxIntensity: 100,
+    })
+    const points = new Float32Array(64 * 3)
+
+    for (let index = 0; index < 63; index++) {
+      points[index * 3] = index
+      points[index * 3 + 1] = index
+      points[index * 3 + 2] = 10
+    }
+    points[63 * 3] = 63
+    points[63 * 3 + 1] = 63
+    points[63 * 3 + 2] = 1e-9
+    layer.setRaw(points)
+
+    expect(layer.optimizationProfile.toneMappingExponent).toBe(1)
+
+    layer.destroy()
+  })
+
   it.each([
     [{ width: 0, height: 100 }, "width"],
     [{ width: 100, height: Number.NaN }, "height"],
@@ -75,6 +237,28 @@ describe("HeatmapLayer option validation", () => {
     ).toThrow(/accumulationPrecision.*balanced.*high/)
   })
 
+  it("rejects an unsupported optimization mode", () => {
+    expect(
+      () =>
+        new HeatmapLayer({
+          width: 100,
+          height: 100,
+          optimization: "turbo" as never,
+        }),
+    ).toThrow(/optimization.*manual.*auto/)
+  })
+
+  it("rejects an unsupported tone-mapping mode", () => {
+    expect(
+      () =>
+        new HeatmapLayer({
+          width: 100,
+          height: 100,
+          toneMapping: "log" as never,
+        }),
+    ).toThrow(/toneMapping.*linear.*adaptive/)
+  })
+
   it("uses high-precision accumulation when float blending is available", () => {
     const layer = new HeatmapLayer({
       width: 100,
@@ -96,9 +280,7 @@ describe("HeatmapLayer option validation", () => {
     layer.addPoint({ x: 50, y: 50, value: 1 })
     layer.update(renderer as never)
 
-    expect(
-      (layer as never as { _format: string })._format,
-    ).toBe("rgba32float")
+    expect((layer as never as { _format: string })._format).toBe("rgba32float")
 
     layer.destroy()
   })
@@ -122,9 +304,7 @@ describe("HeatmapLayer option validation", () => {
     layer.addPoint({ x: 50, y: 50, value: 1 })
     layer.update(renderer as never)
 
-    expect(
-      (layer as never as { _format: string })._format,
-    ).toBe("rgba16float")
+    expect((layer as never as { _format: string })._format).toBe("rgba16float")
 
     layer.destroy()
   })

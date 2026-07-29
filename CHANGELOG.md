@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in `optimization: "auto"` coordinates precision, normalization, tone mapping, aggregation, Worker use, and resolution while explicit option values remain authoritative.
+- Adaptive tone mapping lifts valid weak density under dominant hotspots and exposes its selected exponent through `optimizationProfile`.
+- Bulk `addPoints()` accepts object arrays and interleaved typed batches.
+- `pointStorage: "aggregate"` folds append batches into a fixed Cloud-in-Cell field with bounded retained memory, plus public point, weight, render-node, and storage metrics.
+
 ### Changed
 
 - Radius-following aggregation now keeps up to 12,000 active points on the direct raw path and eases into the continuous representation through 20,000 points.
@@ -18,21 +25,29 @@ All notable changes to this project are documented here.
 - Continuous raw/grid transition components below 1% are omitted, removing the full-source instance jump at the edge of the blend.
 - Auto-intensity samples now carry full render-snapshot identity, keeping zoom intermediates transient and recalibrating after adaptive-resolution or accumulation-format changes.
 - Confirmed final auto-intensity samples now seed a source-scoped zoom trajectory, preserving normalization continuity across same-source aggregation LOD keys.
+- Bounded auto-intensity now calibrates the complete `minZoom`/`maxZoom` radius interval and uses its interpolation through gesture settlement, removing the extreme zoom color pulse.
 - Float16 accumulation now applies a power-of-two safety scale, keeping legal high-weight inputs finite.
 - The rgba8 fallback now models per-add quantization and scales the smallest positive snapshot contribution above one 8-bit step.
 - Continuous aggregation now rejects non-finite Float32 output coordinates and weights.
-- The real-world docs example now keeps its map backdrop and Pixi scene on one centered zoom transform with explicit canvas stacking.
 
 ### Performance
 
 - Radius-following raw snapshots bypass worker transfer and aggregation copies.
 - Generation-stamped dense grids and occupied-index scans keep continuous work proportional to source points plus occupied nodes.
-- Full aggregation workers now return five radius calibration samples, removing the corresponding estimator scans from frame-boundary result application.
+- Full aggregation workers now return the selected radius calibration set, removing the corresponding estimator scans from frame-boundary result application.
 - Zoom replacement workers now calibrate only the current radius, reducing intermediate LOD latency during rapid viewport gestures.
+- Aggregate ingestion validates and accumulates each batch in one source pass, reuses completed typed-array encoding checks, then merges occupied nodes into the persistent field. The million-record CPU median moves from about 63 ms to 17 ms in the persistent-grid benchmark fixture.
+- Persistent grid snapshots cap WebGPU buffer uploads to retained nodes; repeated 100B Dynamic docs runs measure 117–120 FPS / 3.77–3.82 ms update on WebGL and 115–120 FPS / 4.32–4.34 ms update on WebGPU on the reference M1 Pro.
 
 ### Documentation
 
-- The real-world data demo now includes `0.35×`, `1×`, and `3×` view presets that exercise configured `minZoom: 0.5` and `maxZoom: 2` bounds.
+- The docs page now centers on one Interaction example with selectable Manual and pixi-viewport camera drivers and complete source for each path.
+- Both Interaction driver source blocks now enable Twoslash type hovers, with browser coverage for the active pixi-viewport block.
+- The Interaction example starts from the public default gradient and provides live color-stop editing, OKLCH-based random palettes, and one-click default restoration.
+- The Interaction heatmap and both camera drivers now share the complete `0.6×` through `80×` fit-scale range, with a one-way maximum-zoom settlement regression.
+- The Extreme flow benchmark now renders one co-visible field with selectable 1M, 100M, 1B, and 100B unit-point contribution totals. Static mode prepares through bulk append batches, Dynamic mode rebuilds a moving field every frame, and the UI separates logical contributions, processed representatives, retained nodes, memory, timing, throughput, and FPS.
+- WebGPU demos now request a high-performance adapter with all supported float32 features through one shared initializer; the flow benchmark exposes the actual renderer, paints a populated first frame before visibility throttling, and recovers through a visible WebGL fallback.
+- Playground, Real-world data, and Earth examples and their dedicated assets and probes have been removed.
 
 ## [0.3.0] - 2026-07-28
 

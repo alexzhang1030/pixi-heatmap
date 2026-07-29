@@ -13,7 +13,7 @@ await page.setViewport({ width: 900, height: 1400 });
 page.on('pageerror', (err) => console.log('[pageerror]', err.stack ?? err.message));
 page.on('console', (m) => console.log('[console]', m.text()));
 
-await page.goto('http://localhost:3000/#viewport', { waitUntil: 'networkidle0', timeout: 60000 });
+await page.goto('http://localhost:3000/#interaction', { waitUntil: 'networkidle0', timeout: 60000 });
 await new Promise((r) => setTimeout(r, 4000));
 
 // switch backend if requested
@@ -62,7 +62,7 @@ const out = await page.evaluate(() => {
 });
 console.log('after zoom-out:', JSON.stringify(out));
 
-const section = await page.$('#viewport');
+const section = await page.$('#interaction');
 await section.screenshot({ path: `scripts/docs-viewport-${backend}.png` });
 console.log('saved', `scripts/docs-viewport-${backend}.png`);
 

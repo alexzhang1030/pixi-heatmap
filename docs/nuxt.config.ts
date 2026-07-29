@@ -27,10 +27,10 @@ export default defineNuxtConfig({
         { rel: 'shortcut icon', href: '/favicon.ico' },
       ],
       meta: [
-        { name: 'description', content: 'Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to billion-point streams.' },
+        { name: 'description', content: 'Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to extreme streaming workloads.' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         { property: 'og:title', content: 'pixi-heatmap — Blended GPU heatmaps for PixiJS v8' },
-        { property: 'og:description', content: 'Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to billion-point streams.' },
+        { property: 'og:description', content: 'Smooth GPU heatmaps for PixiJS v8 — one code path for WebGL + WebGPU, from static datasets to extreme streaming workloads.' },
         { property: 'og:image', content: '/icon.png' },
       ],
     },

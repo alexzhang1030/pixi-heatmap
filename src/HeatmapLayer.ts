@@ -16,11 +16,17 @@ import {
   createAggregationScratch,
   estimateRenderedMaxIntensity,
 } from "./data/aggregate"
+import { PersistentGridAccumulator } from "./data/persistent-grid"
 import { PointStore } from "./data/point-store"
 import { createHeatmapWorker, WorkerAggregator } from "./data/worker/bridge"
 import { DecayPass } from "./decay"
 import { buildLutData, createGradientTexture, LUT_SIZE } from "./gradient"
 import { IntensityPass } from "./intensity/IntensityPass"
+import {
+  AUTO_INTERACTION_SETTLE_MS,
+  selectAdaptiveToneMappingExponent,
+  selectAutoOptimization,
+} from "./optimization"
 import {
   assertFinite,
   assertPositiveFinite,
@@ -44,6 +50,8 @@ import type {
   HeatmapGradient,
   HeatmapAccumulationPrecision,
   HeatmapLayerOptions,
+  HeatmapOptimizationProfile,
+  HeatmapOptimizationStrategy,
   HeatmapPoint,
   ResolvedHeatmapLayerOptions,
 } from "./types"
@@ -67,6 +75,7 @@ const AGGREGATION_REBASE_MAX_INTERVAL_MS = 5_000
 const ZOOM_AGGREGATION_INTERVAL_MS = 16
 const AUTO_MAX_SAMPLE_LIMIT = 128
 const AUTO_MAX_CALIBRATION_RADIUS_RATIOS = [0.25, 0.5, 2, 4] as const
+const AUTO_MAX_BOUNDED_CALIBRATION_SAMPLE_LIMIT = 9
 const AUTO_MAX_TRANSITION_MS = 120
 const AUTO_MAX_TRANSITION_EPSILON = 0.001
 const RADIUS_FOLLOWING_RAW_POINT_LIMIT = 12_000
@@ -121,11 +130,9 @@ function detectAccumulationFormat(
   renderer: Renderer,
   precision: HeatmapAccumulationPrecision,
 ): AccumulationFormat {
-  const gl = (
-    renderer as {
-      gl?: { getExtension?: (name: string) => unknown }
-    }
-  ).gl
+  const gl = (renderer as {
+    gl?: { getExtension?: (name: string) => unknown }
+  }).gl
 
   if (gl !== undefined) {
     const extensions = (renderer as {
@@ -144,15 +151,13 @@ function detectAccumulationFormat(
     return "rgba16float"
   }
 
-  const deviceFeatures = (
-    renderer as {
-      gpu?: {
-        device?: {
-          features?: { has: (feature: string) => boolean }
-        }
+  const deviceFeatures = (renderer as {
+    gpu?: {
+      device?: {
+        features?: { has: (feature: string) => boolean }
       }
     }
-  ).gpu?.device?.features
+  }).gpu?.device?.features
 
   if (
     precision === "high" &&
@@ -169,7 +174,10 @@ function detectAccumulationFormat(
 export class HeatmapLayer extends Container {
   private _options: ResolvedHeatmapLayerOptions
   private readonly _aggregationCellSizeFollowsRadius: boolean
+  private readonly _autoControlsAggregation: boolean
+  private readonly _autoControlsResolution: boolean
   private readonly _store = new PointStore()
+  private readonly _persistentGrid: PersistentGridAccumulator | null
   private readonly _intensity: IntensityPass
   private readonly _colorize: ColorizeMesh
   /**
@@ -195,11 +203,21 @@ export class HeatmapLayer extends Container {
   private _workerFailed = false
   private _decayPass: DecayPass | null = null
   private _adaptive: AdaptiveResolution | null = null
+  private _optimizationInteractionUntil = 0
+  private _optimizationTransformInitialized = false
+  private _optimizationTransformA = 0
+  private _optimizationTransformB = 0
+  private _optimizationTransformC = 0
+  private _optimizationTransformD = 0
+  private _optimizationTransformTx = 0
+  private _optimizationTransformTy = 0
 
   private _rt: RenderTexture | null = null
   private _rtBack: RenderTexture | null = null
   private _lutTexture: Texture
   private _format: AccumulationFormat = "rgba16float"
+  private _optimizationStrategy: HeatmapOptimizationStrategy = "manual"
+  private _toneMappingExponent = 1
   private _resolutionScale = 1
   private _zoom = 1
   private _maxIntensity: number
@@ -272,6 +290,7 @@ export class HeatmapLayer extends Container {
   private _aggregationAppendBatches = 0
   private _aggregationTailPoints = 0
   private _lastFullAggregationAt = 0
+  private _persistentFlushedPointCount = 0
   /** Current continuous snapshot already contains the exact raw source. */
   private _continuousResultIsRaw = false
   /** Dataset identity; tail appends retain it, wholesale replacement bumps it. */
@@ -298,9 +317,27 @@ export class HeatmapLayer extends Container {
 
   constructor(options: HeatmapLayerOptions) {
     super()
+    const aggregateStorage = options.pointStorage === "aggregate"
+
     this._aggregationCellSizeFollowsRadius =
-      options.aggregationCellSize === undefined
+      !aggregateStorage && options.aggregationCellSize === undefined
+    this._autoControlsAggregation =
+      !aggregateStorage &&
+      options.optimization === "auto" &&
+      options.aggregation === undefined
+    this._autoControlsResolution =
+      options.optimization === "auto" && options.resolution === undefined
     this._options = resolveOptions(options)
+    this._persistentGrid =
+      this._options.pointStorage === "aggregate"
+        ? new PersistentGridAccumulator({
+            width: this._options.width,
+            height: this._options.height,
+            cellSize: this._options.aggregationCellSize,
+          })
+        : null
+    this._optimizationStrategy =
+      this._options.optimization === "auto" ? "adaptive-throughput" : "manual"
     this._zoom = this._clampZoom(1)
     this._aggregationBounds = {
       width: this._options.width,
@@ -355,6 +392,42 @@ export class HeatmapLayer extends Container {
     return this._options.radius
   }
 
+  /** Current effective decisions made by manual or automatic optimization. */
+  get optimizationProfile(): HeatmapOptimizationProfile {
+    return {
+      mode: this._options.optimization,
+      strategy: this._optimizationStrategy,
+      accumulationPrecision: this._options.accumulationPrecision,
+      maxIntensity: this._options.maxIntensity,
+      toneMapping: this._options.toneMapping,
+      toneMappingExponent: this._toneMappingExponent,
+      aggregation: this._options.aggregation,
+      resolution: this._options.resolution,
+      worker: this._options.worker,
+      pointStorage: this._options.pointStorage,
+    }
+  }
+
+  /** Number of accepted source points represented by the current field. */
+  get pointCount(): number {
+    return this._persistentGrid?.pointCount ?? this._store.count
+  }
+
+  /** Sum of the positive point weights represented by the current field. */
+  get totalWeight(): number {
+    return this._persistentGrid?.totalWeight ?? this._store.totalWeight
+  }
+
+  /** Number of GPU splat records retained for a full field rebuild. */
+  get renderPointCount(): number {
+    return this._store.count
+  }
+
+  /** CPU bytes retained by aggregate point storage, or null in retained mode. */
+  get aggregateStorageBytes(): number | null {
+    return this._persistentGrid?.memoryBytes ?? null
+  }
+
   /** Aggregation grid size currently applied to the source data. */
   get aggregationCellSize(): number {
     return this._options.aggregationCellSize
@@ -381,7 +454,15 @@ export class HeatmapLayer extends Container {
   }
 
   setPoints(points: HeatmapPoint[]): void {
+    if (this._persistentGrid) {
+      this._replacePersistentPoints(points)
+
+      return
+    }
+
     this._store.setPoints(points, this._decayFrame)
+    this._syncToneMapping()
+    this._applyAutoOptimizationForReplacement()
     this._sourceVersion++
     this._resetAggregationSync()
     this._fullSplatNeeded = true
@@ -401,7 +482,15 @@ export class HeatmapLayer extends Container {
     points: Float32Array,
     count: number = Math.floor(points.length / 3),
   ): void {
+    if (this._persistentGrid) {
+      this._replacePersistentRaw(points, count)
+
+      return
+    }
+
     this._store.setRaw(points, count, this._decayFrame)
+    this._syncToneMapping()
+    this._applyAutoOptimizationForReplacement()
     this._sourceVersion++
     this._resetAggregationSync()
     this._fullSplatNeeded = true
@@ -413,6 +502,12 @@ export class HeatmapLayer extends Container {
   }
 
   addPoint(point: HeatmapPoint): void {
+    if (this._persistentGrid) {
+      this._persistentGrid.addPoints([point])
+
+      return
+    }
+
     const previousStrategy = this._aggregationStrategy()
     const previousCount = this._store.count
     const bornFrame =
@@ -421,7 +516,15 @@ export class HeatmapLayer extends Container {
         : this._decayFrame
 
     this._store.addPoint(point, bornFrame)
+    this._finishRetainedAppend(previousStrategy, previousCount)
+  }
+
+  private _finishRetainedAppend(
+    previousStrategy: AggregationStrategy,
+    previousCount: number,
+  ): void {
     if (this._store.count === previousCount) return
+    this._syncToneMapping()
     this._continuousResultIsRaw = false
     if (
       this._options.aggregation &&
@@ -447,8 +550,42 @@ export class HeatmapLayer extends Container {
     this._syncColorizeVisibility()
   }
 
+  addPoints(points: readonly HeatmapPoint[]): void
+  addPoints(points: Float32Array, count?: number): void
+  addPoints(
+    points: readonly HeatmapPoint[] | Float32Array,
+    count?: number,
+  ): void {
+    if (this._persistentGrid) {
+      if (points instanceof Float32Array) {
+        this._persistentGrid.addRaw(points, count)
+      } else {
+        this._persistentGrid.addPoints(points)
+      }
+
+      return
+    }
+
+    const previousStrategy = this._aggregationStrategy()
+    const previousCount = this._store.count
+    const bornFrame =
+      this._options.decay > 0 && !this._fullSplatNeeded
+        ? this._decayFrame + 1
+        : this._decayFrame
+
+    if (points instanceof Float32Array) {
+      this._store.addRaw(points, count, bornFrame)
+    } else {
+      this._store.addPoints(points, bornFrame)
+    }
+    this._finishRetainedAppend(previousStrategy, previousCount)
+  }
+
   clear(): void {
+    this._persistentGrid?.clear()
+    this._persistentFlushedPointCount = 0
     this._store.clear()
+    this._syncToneMapping()
     this._sourceVersion++
     this._resetAggregationSync()
     this._prepareEmptyField()
@@ -470,8 +607,76 @@ export class HeatmapLayer extends Container {
     }
   }
 
+  private _replacePersistentPoints(points: readonly HeatmapPoint[]): void {
+    const grid = this._persistentGrid!
+
+    grid.setPoints(points)
+    this._store.clear()
+    this._persistentFlushedPointCount = 0
+    this._sourceVersion++
+    this._resetAggregationSync()
+    this._fullSplatNeeded = true
+    this._masterSplatBuffersStale = true
+    if (grid.pointCount === 0) this._prepareEmptyField()
+  }
+
+  private _replacePersistentRaw(points: Float32Array, count: number): void {
+    const grid = this._persistentGrid!
+
+    grid.setRaw(points, count)
+    this._store.clear()
+    this._persistentFlushedPointCount = 0
+    this._sourceVersion++
+    this._resetAggregationSync()
+    this._fullSplatNeeded = true
+    this._masterSplatBuffersStale = true
+    if (grid.pointCount === 0) this._prepareEmptyField()
+  }
+
+  private _applyAutoOptimizationForReplacement(): void {
+    if (this._options.optimization !== "auto") return
+
+    const decision = selectAutoOptimization({
+      pointCount: this._store.count,
+      minZoom: this._options.minZoom,
+      maxZoom: this._options.maxZoom,
+      instanceChunkSize: this._intensity.chunkSize,
+    })
+
+    this._optimizationStrategy = decision.strategy
+    if (this._autoControlsAggregation) {
+      this._options.aggregation = decision.aggregation
+    }
+    if (
+      this._autoControlsResolution &&
+      this._options.resolution !== decision.resolution
+    ) {
+      this._options.resolution = decision.resolution
+      this._adaptive =
+        decision.resolution === "adaptive" ? new AdaptiveResolution() : null
+      const nextScale =
+        decision.resolution === "adaptive" ? 1 : decision.resolution
+
+      if (nextScale !== this._resolutionScale) {
+        this._resolutionScale = nextScale
+        this._targetResizePending = this._rt !== null
+      }
+    }
+  }
+
   private _syncColorizeVisibility(): void {
     this._colorize.mesh.renderable = this._rt !== null && this._store.count > 0
+  }
+
+  private _syncToneMapping(): void {
+    this._toneMappingExponent =
+      this._options.toneMapping === "adaptive"
+        ? selectAdaptiveToneMappingExponent(
+            this._maxIntensity,
+            this._store.geometricMeanWeight,
+          )
+        : 1
+    this._colorize.toneMappingExponent = this._toneMappingExponent
   }
 
   /**
@@ -656,6 +861,9 @@ export class HeatmapLayer extends Container {
     const now = performance.now()
     const hasCachedSample = this._rescaleAutoMaxForRadius()
 
+    if (this._options.optimization === "auto") {
+      this._optimizationInteractionUntil = now + AUTO_INTERACTION_SETTLE_MS
+    }
     if (this._options.maxIntensity === "auto") {
       if (hasCachedSample) {
         this._autoMaxZoomPending = false
@@ -693,13 +901,13 @@ export class HeatmapLayer extends Container {
 
   /**
    * The auto max comes from the hottest kernel-weighted neighborhood, and
-   * its growth rate reflects the dataset's spatial dimension. Each data
-   * refresh seeds exact samples at quarter, half, current, double, and
-   * quadruple radii.
-   * Unseen radii use bounded log-log interpolation or extrapolation, followed
-   * by a debounced refined sample. Cached radii restore their exact domain
-   * immediately. The strongest splat and total positive weight form physical
-   * lower and upper bounds.
+   * its growth rate reflects the dataset's spatial dimension. Bounded zoom
+   * ranges seed up to nine exact samples spanning both configured endpoints.
+   * Unbounded ranges seed quarter, half, current, double, and quadruple radii.
+   * Covered bounded radii use final log-log interpolation. Out-of-range and
+   * unbounded unseen radii use prediction followed by a debounced refined
+   * sample. Cached radii restore their exact domain immediately. The strongest
+   * splat and total positive weight form physical lower and upper bounds.
    */
   private _rescaleAutoMaxForRadius(): boolean {
     if (this._options.maxIntensity !== "auto") return false
@@ -737,7 +945,10 @@ export class HeatmapLayer extends Container {
         this._predictAutoMax(radius, this._autoMaxTrajectoryKey),
       )
 
-      return false
+      return this._configuredAutoMaxTrajectoryCovers(
+        radius,
+        this._autoMaxTrajectoryKey,
+      )
     }
 
     if (
@@ -750,7 +961,7 @@ export class HeatmapLayer extends Container {
 
     this._applyMaxIntensity(this._predictAutoMax(radius, snapshotKey))
 
-    return false
+    return this._configuredAutoMaxTrajectoryCovers(radius, snapshotKey)
   }
 
   /**
@@ -766,10 +977,36 @@ export class HeatmapLayer extends Container {
     const t = this.parent
       ? this.getGlobalTransform(this._viewTransform)
       : this.worldTransform
+    this._trackOptimizationInteraction(t)
     const scale = Math.sqrt(t.a * t.a + t.b * t.b)
 
     if (scale > 0 && Math.abs(scale - this._zoom) / this._zoom > 0.001) {
       this._setZoom(scale)
+    }
+  }
+
+  private _trackOptimizationInteraction(transform: Matrix): void {
+    if (this._options.optimization !== "auto") return
+
+    const changed =
+      this._optimizationTransformInitialized &&
+      (Math.abs(transform.a - this._optimizationTransformA) > 1e-6 ||
+        Math.abs(transform.b - this._optimizationTransformB) > 1e-6 ||
+        Math.abs(transform.c - this._optimizationTransformC) > 1e-6 ||
+        Math.abs(transform.d - this._optimizationTransformD) > 1e-6 ||
+        Math.abs(transform.tx - this._optimizationTransformTx) > 1e-4 ||
+        Math.abs(transform.ty - this._optimizationTransformTy) > 1e-4)
+
+    this._optimizationTransformInitialized = true
+    this._optimizationTransformA = transform.a
+    this._optimizationTransformB = transform.b
+    this._optimizationTransformC = transform.c
+    this._optimizationTransformD = transform.d
+    this._optimizationTransformTx = transform.tx
+    this._optimizationTransformTy = transform.ty
+    if (changed) {
+      this._optimizationInteractionUntil =
+        performance.now() + AUTO_INTERACTION_SETTLE_MS
     }
   }
 
@@ -844,6 +1081,11 @@ export class HeatmapLayer extends Container {
     assertPositiveFinite("width", width)
     assertPositiveFinite("height", height)
     if (width === this._options.width && height === this._options.height) return
+    if (this._persistentGrid) {
+      throw new RangeError(
+        "pointStorage 'aggregate' uses fixed dimensions; create a new layer for different dimensions",
+      )
+    }
 
     this._options.width = width
     this._options.height = height
@@ -927,9 +1169,15 @@ export class HeatmapLayer extends Container {
 
     this._lastFrameTime = now
 
+    this._flushPersistentPoints()
     this._trackWorldZoom()
 
-    if (this._adaptive && frameMs > 0) {
+    if (
+      this._adaptive &&
+      frameMs > 0 &&
+      (this._options.optimization !== "auto" ||
+        now >= this._optimizationInteractionUntil)
+    ) {
       const scale = this._adaptive.update(frameMs)
 
       if (scale !== this._resolutionScale) {
@@ -993,6 +1241,65 @@ export class HeatmapLayer extends Container {
     this._scheduleAggregationRebase(now)
     this._render(renderer)
     this._submitUncoveredAggregation()
+  }
+
+  private _flushPersistentPoints(): void {
+    const grid = this._persistentGrid
+
+    if (!grid?.dirty) return
+
+    const start = this._persistentFlushedPointCount
+    const delta = grid.flushDelta()
+
+    this._persistentFlushedPointCount = grid.pointCount
+    this._store.adoptAggregateSnapshot(
+      grid.data,
+      grid.count,
+      grid.totalWeight,
+      grid.minWeight,
+      grid.maxWeight,
+      grid.geometricMeanWeight,
+    )
+    this._syncToneMapping()
+    this._setRawRenderSnapshot()
+    this._clearAutoMaxSamples()
+    this._autoMaxSourceComplete = false
+    this._syncAccumulationEncoding()
+    this._updateAutoMaxThrottled()
+
+    if (this._fullSplatNeeded) {
+      this._intensity.write(grid.data, grid.count, 0, grid.count - 1)
+      this._masterSplatBuffersStale = false
+    } else if (delta.count > 0) {
+      this._pendingSplats.push({
+        data: delta.data,
+        count: delta.count,
+        append: true,
+        strategy: "continuous",
+        stats: {
+          effectiveStrategy: "grid",
+          path: "dense",
+          inputCount: grid.pointCount - start,
+          activeCount: grid.pointCount - start,
+          gridNodeCount: delta.count,
+          compressionRatio:
+            grid.pointCount > start
+              ? delta.count / (grid.pointCount - start)
+              : 0,
+          rawMix: 0,
+          gridMix: 1,
+        },
+        calibration: null,
+        preserveAutoMaxSamples: false,
+        aggregationCellSize: grid.cellSize,
+        start,
+        end: grid.pointCount,
+        release: null,
+      })
+      this._masterSplatBuffersStale = true
+    }
+
+    this._syncColorizeVisibility()
   }
 
   private _stageDirectStoreChange(dirtyMin: number, dirtyMax: number): void {
@@ -1295,6 +1602,7 @@ export class HeatmapLayer extends Container {
       1 - this._options.decay,
       this._decayPruneThreshold(),
     )
+    this._syncToneMapping()
     this._lastDecayCompactionFrame = this._decayFrame
     this._aggTailStart = this._store.count
     this._syncColorizeVisibility()
@@ -1905,7 +2213,7 @@ export class HeatmapLayer extends Container {
           ? this._aggregationConfigKey()
           : "direct",
         effectiveStrategy: "raw",
-        coveredEnd: this._store.count,
+        coveredEnd: this.pointCount,
       },
       true,
     )
@@ -2216,6 +2524,84 @@ export class HeatmapLayer extends Container {
     }
   }
 
+  private _configuredAutoMaxRadiusRange(): {
+    min: number
+    max: number
+  } | null {
+    const { minZoom, maxZoom, radius } = this._options
+
+    if (minZoom === undefined || maxZoom === undefined) return null
+
+    const radiusAtMinZoom = radius / minZoom
+    const radiusAtMaxZoom = radius / maxZoom
+
+    return {
+      min: Math.min(radiusAtMinZoom, radiusAtMaxZoom),
+      max: Math.max(radiusAtMinZoom, radiusAtMaxZoom),
+    }
+  }
+
+  private _autoMaxCalibrationRadii(anchorRadius: number): number[] {
+    const range = this._configuredAutoMaxRadiusRange()
+
+    if (!range) {
+      return [
+        anchorRadius,
+        ...AUTO_MAX_CALIBRATION_RADIUS_RATIOS.map(
+          (ratio) => anchorRadius * ratio,
+        ),
+      ]
+    }
+
+    const span = range.max / range.min
+    const segmentCount =
+      span <= 1
+        ? 0
+        : Math.min(
+            AUTO_MAX_BOUNDED_CALIBRATION_SAMPLE_LIMIT - 2,
+            Math.max(1, Math.ceil(Math.log2(span))),
+          )
+    const radii =
+      segmentCount === 0
+        ? [range.min]
+        : Array.from(
+            { length: segmentCount + 1 },
+            (_, index) =>
+              range.min * span ** (index / Math.max(1, segmentCount)),
+          )
+
+    radii.push(anchorRadius)
+    radii.sort((a, b) => a - b)
+
+    return radii.filter(
+      (radius, index) =>
+        index === 0 ||
+        Math.abs(radius - radii[index - 1]!) /
+          Math.max(radius, radii[index - 1]!) >
+          1e-6,
+    )
+  }
+
+  private _configuredAutoMaxTrajectoryCovers(
+    radius: number,
+    snapshotKey: string,
+  ): boolean {
+    const range = this._configuredAutoMaxRadiusRange()
+
+    if (!range || radius < range.min || radius > range.max) return false
+
+    let hasLowerSample = false
+    let hasUpperSample = false
+
+    for (const sample of this._autoMaxSamples) {
+      if (sample.snapshotKey !== snapshotKey) continue
+      if (sample.radius <= radius) hasLowerSample = true
+      if (sample.radius >= radius) hasUpperSample = true
+    }
+
+    return hasLowerSample && hasUpperSample
+  }
+
   private _createAutoMaxCalibrationRequest(
     includeRadiusPredictions = true,
   ): AutoMaxCalibrationRequest {
@@ -2223,12 +2609,7 @@ export class HeatmapLayer extends Container {
 
     return {
       radii: includeRadiusPredictions
-        ? [
-            radius,
-            ...AUTO_MAX_CALIBRATION_RADIUS_RATIOS.map(
-              (ratio) => radius * ratio,
-            ),
-          ]
+        ? this._autoMaxCalibrationRadii(radius)
         : [radius],
       format: this._format,
       resolutionScale: this._resolutionScale,
@@ -2584,12 +2965,16 @@ export class HeatmapLayer extends Container {
     count: number,
     snapshotKey = this._autoMaxSnapshotKey,
   ): void {
-    for (const ratio of AUTO_MAX_CALIBRATION_RADIUS_RATIOS) {
-      const radius = this._autoMaxAnchorRadius * ratio
-      const value = Math.max(
-        this._autoMaxFloor,
-        this._estimateMaxIntensity(data, count, radius),
-      )
+    for (const radius of this._autoMaxCalibrationRadii(
+      this._autoMaxAnchorRadius,
+    )) {
+      const cached = this._findAutoMaxSample(radius, snapshotKey)
+      const value =
+        cached?.value ??
+        Math.max(
+          this._autoMaxFloor,
+          this._estimateMaxIntensity(data, count, radius),
+        )
 
       this._cacheAutoMaxSample(radius, value, snapshotKey)
       this._cacheAutoMaxSample(radius, value, this._autoMaxTrajectoryKey)
@@ -2692,6 +3077,7 @@ export class HeatmapLayer extends Container {
 
   private _writeMaxIntensity(value: number): void {
     this._maxIntensity = Math.max(1e-6, value)
+    this._syncToneMapping()
 
     const weightScale = accumulationWeightScale(
       this._format,

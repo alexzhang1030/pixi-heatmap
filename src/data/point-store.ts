@@ -20,6 +20,21 @@ function assertValue(value: number): void {
   }
 }
 
+function assertEncodedCoordinate(name: "x" | "y", value: number): void {
+  // Float32Array has already applied Float32 encoding. A finite check covers
+  // NaN and overflowed Infinity without another Math.fround per record.
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`${name} must be a finite number`)
+  }
+}
+
+function assertEncodedValue(value: number): void {
+  // The source array already guarantees Float32 representation.
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError("value must be a non-negative finite number")
+  }
+}
+
 function assertTotalWeight(value: number): void {
   if (!Number.isFinite(Math.fround(value))) {
     throw new RangeError("total point weight must be representable as Float32")
@@ -48,6 +63,7 @@ export class PointStore {
   private _totalWeight = 0
   private _maxWeight = 0
   private _minWeight = 0
+  private _logWeightSum = 0
 
   constructor(capacity = 1024) {
     this._minimumCapacity = Math.max(1, Math.ceil(capacity))
@@ -69,6 +85,10 @@ export class PointStore {
 
   get minWeight(): number {
     return this._minWeight
+  }
+
+  get geometricMeanWeight(): number {
+    return this.count > 0 ? Math.exp(this._logWeightSum / this.count) : 0
   }
 
   get dirty(): boolean {
@@ -98,6 +118,7 @@ export class PointStore {
     let totalWeight = 0
     let maxWeight = 0
     let minimumPositiveWeight = Number.POSITIVE_INFINITY
+    let logWeightSum = 0
 
     for (const point of points) {
       validatePoint(point)
@@ -108,6 +129,7 @@ export class PointStore {
       totalWeight += weight
       maxWeight = Math.max(maxWeight, weight)
       minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
+      logWeightSum += Math.log(weight)
     }
     assertTotalWeight(totalWeight)
 
@@ -116,6 +138,7 @@ export class PointStore {
     this._totalWeight = totalWeight
     this._maxWeight = maxWeight
     this._minWeight = activeCount > 0 ? minimumPositiveWeight : 0
+    this._logWeightSum = logWeightSum
 
     const data = this.data
     const bornFrames = this._bornFrames
@@ -153,19 +176,21 @@ export class PointStore {
     let totalWeight = 0
     let maxWeight = 0
     let minimumPositiveWeight = Number.POSITIVE_INFINITY
+    let logWeightSum = 0
 
     for (let index = 0; index < count; index++) {
       const offset = index * FLOATS_PER_POINT
       const weight = source[offset + 2]!
 
-      assertCoordinate("x", source[offset]!)
-      assertCoordinate("y", source[offset + 1]!)
-      assertValue(weight)
+      assertEncodedCoordinate("x", source[offset]!)
+      assertEncodedCoordinate("y", source[offset + 1]!)
+      assertEncodedValue(weight)
       if (weight === 0) continue
       activeCount++
       totalWeight += weight
       maxWeight = Math.max(maxWeight, weight)
       minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
+      logWeightSum += Math.log(weight)
     }
     assertTotalWeight(totalWeight)
 
@@ -188,6 +213,7 @@ export class PointStore {
     this._totalWeight = totalWeight
     this._maxWeight = maxWeight
     this._minWeight = activeCount > 0 ? minimumPositiveWeight : 0
+    this._logWeightSum = logWeightSum
     this._markDirty(0, activeCount - 1)
     this._appendOnly = false
   }
@@ -216,9 +242,180 @@ export class PointStore {
     this._maxWeight = Math.max(this._maxWeight, weight)
     this._minWeight =
       this._minWeight === 0 ? weight : Math.min(this._minWeight, weight)
+    this._logWeightSum += Math.log(weight)
 
     if (this._dirtyMin < 0) this._appendOnly = true
     this._markDirty(index, index)
+  }
+
+  addPoints(points: readonly HeatmapPoint[], bornFrame = 0): void {
+    let activeCount = 0
+    let batchWeight = 0
+    let maxWeight = 0
+    let minimumPositiveWeight = Number.POSITIVE_INFINITY
+    let logWeightSum = 0
+
+    for (const point of points) {
+      validatePoint(point)
+      const weight = point.value ?? 1
+
+      if (weight === 0) continue
+      activeCount++
+      batchWeight += weight
+      maxWeight = Math.max(maxWeight, weight)
+      minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
+      logWeightSum += Math.log(weight)
+    }
+
+    const totalWeight = this._totalWeight + batchWeight
+
+    assertTotalWeight(totalWeight)
+    if (activeCount === 0) return
+
+    const start = this.count
+    const end = start + activeCount
+
+    this._ensureCapacity(end)
+
+    let writeIndex = start
+
+    for (const point of points) {
+      const weight = point.value ?? 1
+
+      if (weight === 0) continue
+      const offset = writeIndex * FLOATS_PER_POINT
+
+      this.data[offset] = point.x
+      this.data[offset + 1] = point.y
+      this.data[offset + 2] = weight
+      this._bornFrames[writeIndex] = bornFrame
+      writeIndex++
+    }
+
+    this.count = end
+    this._totalWeight = totalWeight
+    this._maxWeight = Math.max(this._maxWeight, maxWeight)
+    this._minWeight =
+      this._minWeight === 0
+        ? minimumPositiveWeight
+        : Math.min(this._minWeight, minimumPositiveWeight)
+    this._logWeightSum += logWeightSum
+    if (this._dirtyMin < 0) this._appendOnly = true
+    this._markDirty(start, end - 1)
+  }
+
+  addRaw(
+    source: Float32Array,
+    count: number = Math.floor(source.length / FLOATS_PER_POINT),
+    bornFrame = 0,
+  ): void {
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count * FLOATS_PER_POINT > source.length
+    ) {
+      throw new RangeError(
+        "count must be a non-negative integer within the source length",
+      )
+    }
+
+    let activeCount = 0
+    let batchWeight = 0
+    let maxWeight = 0
+    let minimumPositiveWeight = Number.POSITIVE_INFINITY
+    let logWeightSum = 0
+
+    for (let index = 0; index < count; index++) {
+      const offset = index * FLOATS_PER_POINT
+      const weight = source[offset + 2]!
+
+      assertEncodedCoordinate("x", source[offset]!)
+      assertEncodedCoordinate("y", source[offset + 1]!)
+      assertEncodedValue(weight)
+      if (weight === 0) continue
+      activeCount++
+      batchWeight += weight
+      maxWeight = Math.max(maxWeight, weight)
+      minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
+      logWeightSum += Math.log(weight)
+    }
+
+    const totalWeight = this._totalWeight + batchWeight
+
+    assertTotalWeight(totalWeight)
+    if (activeCount === 0) return
+
+    const start = this.count
+    const end = start + activeCount
+
+    this._ensureCapacity(end)
+
+    let writeIndex = start
+
+    for (let readIndex = 0; readIndex < count; readIndex++) {
+      const sourceOffset = readIndex * FLOATS_PER_POINT
+      const weight = source[sourceOffset + 2]!
+
+      if (weight === 0) continue
+      const targetOffset = writeIndex * FLOATS_PER_POINT
+
+      this.data[targetOffset] = source[sourceOffset]!
+      this.data[targetOffset + 1] = source[sourceOffset + 1]!
+      this.data[targetOffset + 2] = weight
+      this._bornFrames[writeIndex] = bornFrame
+      writeIndex++
+    }
+
+    this.count = end
+    this._totalWeight = totalWeight
+    this._maxWeight = Math.max(this._maxWeight, maxWeight)
+    this._minWeight =
+      this._minWeight === 0
+        ? minimumPositiveWeight
+        : Math.min(this._minWeight, minimumPositiveWeight)
+    this._logWeightSum += logWeightSum
+    if (this._dirtyMin < 0) this._appendOnly = true
+    this._markDirty(start, end - 1)
+  }
+
+  /**
+   * Adopts a fixed-capacity aggregate snapshot without copying it. The
+   * caller owns future writes and supplies the complete positive-weight
+   * statistics after each flush.
+   */
+  adoptAggregateSnapshot(
+    source: Float32Array,
+    count: number,
+    totalWeight: number,
+    minWeight: number,
+    maxWeight: number,
+    geometricMeanWeight: number,
+  ): void {
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count * FLOATS_PER_POINT > source.length
+    ) {
+      throw new RangeError(
+        "count must be a non-negative integer within the source length",
+      )
+    }
+
+    this.data = source
+    this.count = count
+    this._totalWeight = totalWeight
+    this._minWeight = minWeight
+    this._maxWeight = maxWeight
+    this._logWeightSum =
+      count > 0 && geometricMeanWeight > 0
+        ? Math.log(geometricMeanWeight) * count
+        : 0
+    if (this._bornFrames.length < count) {
+      this._bornFrames = new Uint32Array(count)
+    }
+    this._dirtyMin = -1
+    this._dirtyMax = -1
+    this._appendOnly = false
   }
 
   clear(): void {
@@ -226,6 +423,7 @@ export class PointStore {
     this._totalWeight = 0
     this._maxWeight = 0
     this._minWeight = 0
+    this._logWeightSum = 0
     this._dirtyMin = -1
     this._dirtyMax = -1
     this._appendOnly = false
@@ -258,6 +456,7 @@ export class PointStore {
     let totalWeight = 0
     let maxWeight = 0
     let minimumPositiveWeight = Number.POSITIVE_INFINITY
+    let logWeightSum = 0
 
     for (let readIndex = 0; readIndex < previousCount; readIndex++) {
       const readOffset = readIndex * FLOATS_PER_POINT
@@ -275,6 +474,7 @@ export class PointStore {
       totalWeight += weight
       maxWeight = Math.max(maxWeight, weight)
       minimumPositiveWeight = Math.min(minimumPositiveWeight, weight)
+      logWeightSum += Math.log(weight)
       writeIndex++
     }
 
@@ -282,6 +482,7 @@ export class PointStore {
     this._totalWeight = totalWeight
     this._maxWeight = maxWeight
     this._minWeight = writeIndex > 0 ? minimumPositiveWeight : 0
+    this._logWeightSum = logWeightSum
     this._dirtyMin = -1
     this._dirtyMax = -1
     this._appendOnly = false
