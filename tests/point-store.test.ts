@@ -90,6 +90,80 @@ describe("PointStore", () => {
     expect(store.dirtyMax).toBe(1)
   })
 
+  it("adopts trusted raw snapshots without scanning or copying", () => {
+    const store = new PointStore(2)
+    const raw = new Float32Array([7, 8, 2, 10, 11, 8])
+
+    store.setRawTrusted(raw, {
+      count: 2,
+      totalWeight: 10,
+      minWeight: 2,
+      maxWeight: 8,
+      geometricMeanWeight: 4,
+    })
+
+    expect(store.data).toBe(raw)
+    expect(store.count).toBe(2)
+    expect(store.totalWeight).toBe(10)
+    expect(store.minWeight).toBe(2)
+    expect(store.maxWeight).toBe(8)
+    expect(store.geometricMeanWeight).toBe(4)
+    expect(store.dirtyMin).toBe(0)
+    expect(store.dirtyMax).toBe(1)
+  })
+
+  it("detaches a trusted snapshot before append writes", () => {
+    const store = new PointStore(2)
+    const raw = new Float32Array(9)
+
+    raw.set([7, 8, 1, 10, 11, 1])
+    store.setRawTrusted(raw, {
+      count: 2,
+      totalWeight: 2,
+      minWeight: 1,
+      maxWeight: 1,
+      geometricMeanWeight: 1,
+    })
+    store.clearDirty()
+    store.addPoint({ x: 13, y: 14, value: 2 })
+
+    expect(store.data).not.toBe(raw)
+    expect(Array.from(raw)).toEqual([7, 8, 1, 10, 11, 1, 0, 0, 0])
+    expect(Array.from(store.data.subarray(0, 9))).toEqual([
+      7, 8, 1, 10, 11, 1, 13, 14, 2,
+    ])
+  })
+
+  it("validates trusted snapshot structure and statistics", () => {
+    const store = new PointStore(2)
+    const valid = {
+      count: 1,
+      totalWeight: 2,
+      minWeight: 2,
+      maxWeight: 2,
+      geometricMeanWeight: 2,
+    }
+
+    expect(() =>
+      store.setRawTrusted(new Float32Array(4), valid),
+    ).toThrow(/complete-triple/)
+    expect(() =>
+      store.setRawTrusted(new Float32Array(3), {
+        ...valid,
+        minWeight: 0,
+      }),
+    ).toThrow(/positive weights/)
+    expect(() =>
+      store.setRawTrusted(new Float32Array(0), {
+        count: 0,
+        totalWeight: 1,
+        minWeight: 0,
+        maxWeight: 0,
+        geometricMeanWeight: 0,
+      }),
+    ).toThrow(/empty trusted snapshot/)
+  })
+
   it("appends object batches with one capacity growth and one dirty range", () => {
     const store = new PointStore(2)
 

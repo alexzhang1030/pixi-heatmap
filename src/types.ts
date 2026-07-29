@@ -21,6 +21,25 @@ export type HeatmapToneMapping = "linear" | "adaptive"
 
 export type HeatmapPointStorage = "retained" | "aggregate"
 
+/**
+ * Precomputed positive-weight statistics for `setRawTrusted()`.
+ *
+ * The values describe the first `count` interleaved triples. Supplying them
+ * lets the layer adopt a streaming snapshot with O(1) ingestion work.
+ */
+export interface HeatmapTrustedRawOptions {
+  /** Number of complete `(x, y, weight)` triples to adopt. */
+  count: number
+  /** Sum of every strictly positive weight. */
+  totalWeight: number
+  /** Smallest strictly positive weight, or 0 when count is 0. */
+  minWeight: number
+  /** Largest strictly positive weight, or 0 when count is 0. */
+  maxWeight: number
+  /** Geometric mean of the positive weights, or 0 when count is 0. */
+  geometricMeanWeight: number
+}
+
 export type HeatmapOptimizationProfile = Readonly<{
   mode: HeatmapOptimizationMode
   strategy: HeatmapOptimizationStrategy

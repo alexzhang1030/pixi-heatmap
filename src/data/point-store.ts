@@ -1,4 +1,4 @@
-import type { HeatmapPoint } from "../types"
+import type { HeatmapPoint, HeatmapTrustedRawOptions } from "../types"
 
 export const FLOATS_PER_POINT = 3
 
@@ -57,6 +57,7 @@ export class PointStore {
 
   private readonly _minimumCapacity: number
   private _bornFrames: Uint32Array
+  private _dataIsBorrowed = false
   private _dirtyMin = -1
   private _dirtyMax = -1
   private _appendOnly = false
@@ -222,6 +223,18 @@ export class PointStore {
     this._logWeightSum = logWeightSum
     this._markDirty(0, activeCount - 1)
     this._appendOnly = false
+  }
+
+  /**
+   * Borrows a prevalidated positive-weight snapshot and its precomputed
+   * statistics. This path performs O(1) structural checks and keeps the
+   * source array as the active storage.
+   */
+  setRawTrusted(
+    source: Float32Array,
+    options: HeatmapTrustedRawOptions,
+  ): void {
+    this._adoptTrustedSnapshot(source, options, true)
   }
 
   addPoint(point: HeatmapPoint, bornFrame = 0): void {
@@ -397,31 +410,17 @@ export class PointStore {
     maxWeight: number,
     geometricMeanWeight: number,
   ): void {
-    if (
-      !Number.isSafeInteger(count) ||
-      count < 0 ||
-      count * FLOATS_PER_POINT > source.length
-    ) {
-      throw new RangeError(
-        "count must be a non-negative integer within the source length",
-      )
-    }
-
-    this.data = source
-    this.count = count
-    this._totalWeight = totalWeight
-    this._minWeight = minWeight
-    this._maxWeight = maxWeight
-    this._logWeightSum =
-      count > 0 && geometricMeanWeight > 0
-        ? Math.log(geometricMeanWeight) * count
-        : 0
-    if (this._bornFrames.length < count) {
-      this._bornFrames = new Uint32Array(count)
-    }
-    this._dirtyMin = -1
-    this._dirtyMax = -1
-    this._appendOnly = false
+    this._adoptTrustedSnapshot(
+      source,
+      {
+        count,
+        totalWeight,
+        minWeight,
+        maxWeight,
+        geometricMeanWeight,
+      },
+      false,
+    )
   }
 
   clear(): void {
@@ -457,6 +456,7 @@ export class PointStore {
     retention: number,
     minWeight: number,
   ): number {
+    this._detachBorrowedData(this.count)
     const previousCount = this.count
     let writeIndex = 0
     let totalWeight = 0
@@ -510,6 +510,11 @@ export class PointStore {
   }
 
   private _ensureCapacity(required: number): void {
+    if (this._dataIsBorrowed) {
+      this._detachBorrowedData(required)
+
+      return
+    }
     if (required <= this.capacity) return
 
     let capacity = Math.max(1, this.capacity)
@@ -526,6 +531,15 @@ export class PointStore {
   }
 
   private _prepareReplacementCapacity(required: number): void {
+    if (this._dataIsBorrowed) {
+      const capacity = this._replacementCapacity(required)
+
+      this.data = new Float32Array(capacity * FLOATS_PER_POINT)
+      this._bornFrames = new Uint32Array(capacity)
+      this._dataIsBorrowed = false
+
+      return
+    }
     if (required > this.capacity) {
       this._ensureCapacity(required)
 
@@ -563,5 +577,99 @@ export class PointStore {
     while (capacity < required) capacity *= 2
 
     return capacity
+  }
+
+  private _adoptTrustedSnapshot(
+    source: Float32Array,
+    options: HeatmapTrustedRawOptions,
+    dirty: boolean,
+  ): void {
+    const {
+      count,
+      totalWeight,
+      minWeight,
+      maxWeight,
+      geometricMeanWeight,
+    } = options
+
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      source.length % FLOATS_PER_POINT !== 0 ||
+      count * FLOATS_PER_POINT > source.length
+    ) {
+      throw new RangeError(
+        "count must be a non-negative integer within a complete-triple source",
+      )
+    }
+    if (count === 0) {
+      if (
+        totalWeight !== 0 ||
+        minWeight !== 0 ||
+        maxWeight !== 0 ||
+        geometricMeanWeight !== 0
+      ) {
+        throw new RangeError(
+          "an empty trusted snapshot requires zero weight statistics",
+        )
+      }
+    } else {
+      assertValue(totalWeight)
+      assertTotalWeight(totalWeight)
+      assertValue(minWeight)
+      assertValue(maxWeight)
+      assertValue(geometricMeanWeight)
+      if (
+        minWeight === 0 ||
+        maxWeight === 0 ||
+        geometricMeanWeight === 0 ||
+        minWeight > geometricMeanWeight ||
+        geometricMeanWeight > maxWeight ||
+        minWeight > maxWeight ||
+        totalWeight < minWeight ||
+        totalWeight < maxWeight
+      ) {
+        throw new RangeError(
+          "trusted snapshot statistics must describe positive weights",
+        )
+      }
+    }
+
+    this.data = source
+    this.count = count
+    this._dataIsBorrowed = true
+    this._totalWeight = totalWeight
+    this._minWeight = minWeight
+    this._maxWeight = maxWeight
+    this._logWeightSum =
+      count > 0 ? Math.log(geometricMeanWeight) * count : 0
+    if (this._bornFrames.length < count) {
+      this._bornFrames = new Uint32Array(count)
+    }
+    if (dirty && count > 0) {
+      this._dirtyMin = 0
+      this._dirtyMax = count - 1
+    } else {
+      this._dirtyMin = -1
+      this._dirtyMax = -1
+    }
+    this._appendOnly = false
+  }
+
+  private _detachBorrowedData(required: number): void {
+    if (!this._dataIsBorrowed) return
+
+    let capacity = Math.max(this._minimumCapacity, this.capacity)
+
+    while (capacity < required) capacity *= 2
+
+    const data = new Float32Array(capacity * FLOATS_PER_POINT)
+    const bornFrames = new Uint32Array(capacity)
+
+    data.set(this.data.subarray(0, this.count * FLOATS_PER_POINT))
+    bornFrames.set(this._bornFrames.subarray(0, this.count))
+    this.data = data
+    this._bornFrames = bornFrames
+    this._dataIsBorrowed = false
   }
 }
