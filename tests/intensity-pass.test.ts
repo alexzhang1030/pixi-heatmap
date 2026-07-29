@@ -1,4 +1,4 @@
-import { DOMAdapter, RendererType } from "pixi.js"
+import { BufferUsage, DOMAdapter, RendererType } from "pixi.js"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -65,11 +65,15 @@ describe("IntensityPass buffer sizing", () => {
     pass.write(points, 1_000_000, 0, 999_999)
 
     const chunks = Reflect.get(pass, "_chunks") as Array<{
+      buffer: { descriptor: { usage: number } }
       mesh: { geometry: { instanceCount: number } }
     }>
 
     expect(chunks).toHaveLength(1)
     expect(chunks[0]!.mesh.geometry.instanceCount).toBe(1_000_000)
+    expect(chunks[0]!.buffer.descriptor.usage & BufferUsage.STORAGE).toBe(
+      BufferUsage.STORAGE,
+    )
     pass.destroy()
   })
 

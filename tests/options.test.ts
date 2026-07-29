@@ -27,6 +27,7 @@ describe("HeatmapLayer option validation", () => {
       resolution: "adaptive",
       worker: "auto",
       pointStorage: "retained",
+      webgpuDensity: "auto",
     })
 
     layer.destroy()
@@ -67,6 +68,7 @@ describe("HeatmapLayer option validation", () => {
       resolution: 0.5,
       worker: false,
       pointStorage: "retained",
+      webgpuDensity: "auto",
     })
 
     layer.setRaw(new Float32Array([50, 50, 1]))
@@ -82,6 +84,7 @@ describe("HeatmapLayer option validation", () => {
       resolution: 0.5,
       worker: false,
       pointStorage: "retained",
+      webgpuDensity: "auto",
     })
 
     layer.destroy()
@@ -235,6 +238,26 @@ describe("HeatmapLayer option validation", () => {
           accumulationPrecision: "ultra" as never,
         }),
     ).toThrow(/accumulationPrecision.*balanced.*high/)
+  })
+
+  it("validates and exposes the WebGPU density policy", () => {
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      webgpuDensity: "gather",
+    })
+
+    expect(layer.optimizationProfile.webgpuDensity).toBe("gather")
+    layer.destroy()
+
+    expect(
+      () =>
+        new HeatmapLayer({
+          width: 100,
+          height: 100,
+          webgpuDensity: "compute" as never,
+        }),
+    ).toThrow(/webgpuDensity.*auto.*raster.*gather/)
   })
 
   it("rejects an unsupported optimization mode", () => {

@@ -25,6 +25,7 @@ export type {
 export type {
   HeatmapAccumulationPrecision,
   HeatmapAggregationMode,
+  HeatmapDensityEngine,
   HeatmapGradient,
   HeatmapLayerOptions,
   HeatmapOptimizationMode,
@@ -34,4 +35,6 @@ export type {
   HeatmapPointStorage,
   HeatmapToneMapping,
   HeatmapTrustedRawOptions,
+  HeatmapWebgpuDensityMode,
 } from "./types"
+export type { WebgpuGatherStats } from "./intensity/webgpu/TiledDensityPass"

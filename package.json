@@ -56,6 +56,7 @@
     "docs:check-zoom-bounds": "node scripts/check-zoom-bounds.mjs",
     "docs:check-dynamic-range": "node scripts/check-dynamic-range.mjs webgl && node scripts/check-dynamic-range.mjs webgpu",
     "docs:profile-interactive-capacity": "node scripts/profile-interactive-capacity.mjs",
+    "docs:check-webgpu-gather": "node scripts/check-webgpu-gather.mjs",
     "docs:profile-aggregate-interaction": "node scripts/profile-aggregate-interaction.mjs",
     "docs:check-aggregate-interaction": "node scripts/check-aggregate-capacity.mjs webgl 100000000 && node scripts/check-aggregate-capacity.mjs webgpu 1000000",
     "docs:check-interaction-drivers": "node scripts/check-interaction-drivers.mjs",

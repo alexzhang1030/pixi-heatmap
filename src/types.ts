@@ -21,6 +21,10 @@ export type HeatmapToneMapping = "linear" | "adaptive"
 
 export type HeatmapPointStorage = "retained" | "aggregate"
 
+export type HeatmapWebgpuDensityMode = "auto" | "raster" | "gather"
+
+export type HeatmapDensityEngine = "raster" | "gather"
+
 /**
  * Precomputed positive-weight statistics for `setRawTrusted()`.
  *
@@ -51,6 +55,7 @@ export type HeatmapOptimizationProfile = Readonly<{
   resolution: number | "adaptive"
   worker: boolean | "auto"
   pointStorage: HeatmapPointStorage
+  webgpuDensity: HeatmapWebgpuDensityMode
 }>
 
 export interface HeatmapLayerOptions {
@@ -100,6 +105,14 @@ export interface HeatmapLayerOptions {
    * Default 'balanced'.
    */
   accumulationPrecision?: HeatmapAccumulationPrecision
+  /**
+   * WebGPU density-field implementation. 'auto' selects the tiled compute
+   * gather for supported high-cardinality direct fields. 'raster' uses
+   * instanced additive splats. 'gather' requests compute at every supported
+   * direct field size and falls back to raster when device limits require it.
+   * WebGL always uses raster. Default 'auto'.
+   */
+  webgpuDensity?: HeatmapWebgpuDensityMode
   /**
    * Scale of the accumulation render texture relative to the layer size.
    * 'adaptive' starts at 1 and lets the frame-time feedback loop step it
@@ -158,6 +171,7 @@ export interface ResolvedHeatmapLayerOptions {
   maxIntensity: number | "auto"
   toneMapping: HeatmapToneMapping
   accumulationPrecision: HeatmapAccumulationPrecision
+  webgpuDensity: HeatmapWebgpuDensityMode
   resolution: number | "adaptive"
   aggregation: boolean
   aggregationCellSize: number
@@ -205,6 +219,7 @@ export function resolveOptions(
   const accumulationPrecision =
     options.accumulationPrecision ??
     (optimization === "auto" ? "high" : "balanced")
+  const webgpuDensity = options.webgpuDensity ?? "auto"
   const resolution = options.resolution ?? "adaptive"
   const aggregationCellSize =
     options.aggregationCellSize ?? Math.max(1, radius / 4)
@@ -233,15 +248,16 @@ export function resolveOptions(
   }
   assertPositiveFinite("aggregationCellSize", aggregationCellSize)
   if (!["retained", "aggregate"].includes(pointStorage)) {
-    throw new RangeError(
-      "pointStorage must be 'retained' or 'aggregate'",
-    )
+    throw new RangeError("pointStorage must be 'retained' or 'aggregate'")
   }
   if (typeof maxIntensity === "number") {
     assertPositiveFinite("maxIntensity", maxIntensity)
   }
   if (!["balanced", "high"].includes(accumulationPrecision)) {
     throw new RangeError("accumulationPrecision must be 'balanced' or 'high'")
+  }
+  if (!["auto", "raster", "gather"].includes(webgpuDensity)) {
+    throw new RangeError("webgpuDensity must be 'auto', 'raster', or 'gather'")
   }
   if (typeof resolution === "number") {
     assertPositiveFinite("resolution", resolution)
@@ -269,14 +285,13 @@ export function resolveOptions(
     maxIntensity,
     toneMapping,
     accumulationPrecision,
+    webgpuDensity,
     resolution,
     aggregation:
-      pointStorage === "aggregate"
-        ? false
-        : options.aggregation ?? true,
+      pointStorage === "aggregate" ? false : (options.aggregation ?? true),
     aggregationCellSize,
     pointStorage,
-    worker: pointStorage === "aggregate" ? false : options.worker ?? "auto",
+    worker: pointStorage === "aggregate" ? false : (options.worker ?? "auto"),
     decay,
     minOpacity,
   }

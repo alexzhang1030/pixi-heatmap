@@ -148,6 +148,7 @@ heatmap.rotateTo(0);
 | `maxIntensity` | `number \| 'auto'` | `10` | Normalization domain. Auto optimization supplies `'auto'`, which calibrates snapshot-keyed, accumulation-format-aware kernel peaks across radius. |
 | `toneMapping` | `'linear' \| 'adaptive'` | `'linear'` | Gradient transfer curve. Auto optimization supplies `'adaptive'`, which compresses dominant peaks and lifts valid weak density. |
 | `accumulationPrecision` | `'balanced' \| 'high'` | `'balanced'` | Auto optimization supplies `'high'`; high precision prefers 32-bit float accumulation when the renderer exposes float blending and linear filtering, then falls back through the balanced formats. |
+| `webgpuDensity` | `'auto' \| 'raster' \| 'gather'` | `'auto'` | Auto selects the tiled WebGPU compute gather when its point/pixel/kernel cost model predicts a win. Raster is the cross-backend instanced path. |
 | `resolution` | `number \| 'adaptive'` | `'adaptive'` | Accumulation texture scale. |
 | `aggregation` | `boolean` | `true` | Keep up to 12,000 active radius-following points as direct raw splats, blend gradually through 20,000 points, then use a continuous bilinear grid with sparse outlier support. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
@@ -163,6 +164,7 @@ heatmap.rotateTo(0);
 
 `optimizationProfile` reports the current effective mode, heuristic strategy, precision request, normalization mode, tone-mapping mode and exponent, aggregation choice, resolution policy, and Worker policy.
 `pointCount`, `totalWeight`, `renderPointCount`, and `aggregateStorageBytes` report accepted representatives, summed contribution weight, retained GPU splats, and aggregate CPU storage.
+`densityEngine` reports the latest complete field as `raster` or `gather`; `webgpuGatherStats` exposes compute dispatch, fallback, grid, and capability diagnostics.
 
 The current auto heuristic selects `wide-range-quality` for a bounded zoom span of at least 8×, up to 160,000 active points, and a desktop-sized instance chunk. This profile uses direct splats and fixed full resolution. Other sources select `adaptive-throughput`, which uses radius-following aggregation and adaptive resolution. Auto tone mapping compares the rendered peak with the geometric mean of positive source weights, then applies a monotonic power curve from a 16× soft start. `setPoints()`, `setRaw()`, and `setRawTrusted()` refresh the decision; append streams retain one profile for their source lifetime.
 

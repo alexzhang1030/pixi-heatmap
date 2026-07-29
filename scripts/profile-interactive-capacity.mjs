@@ -14,6 +14,8 @@ const resolution =
     ? "adaptive"
     : Number.parseFloat(resolutionArgument)
 const kernelRadius = Number.parseFloat(process.argv[9] ?? "8")
+const webgpuDensity = process.argv[10] ?? "auto"
+const distribution = process.argv[11] ?? "uniform-world"
 const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#capacity"
 
 if (backend !== "webgl" && backend !== "webgpu") {
@@ -43,6 +45,12 @@ if (
 }
 if (!Number.isFinite(kernelRadius) || kernelRadius <= 0) {
   throw new Error(`kernel radius must be positive: ${kernelRadius}`)
+}
+if (!["auto", "raster", "gather"].includes(webgpuDensity)) {
+  throw new Error(`unsupported WebGPU density policy: ${webgpuDensity}`)
+}
+if (!["uniform-world", "hotspot"].includes(distribution)) {
+  throw new Error(`unsupported point distribution: ${distribution}`)
 }
 if (!Number.isSafeInteger(measuredFrames) || measuredFrames < 30) {
   throw new Error(`measured frames must be an integer of at least 30`)
@@ -131,6 +139,8 @@ try {
       accumulationPrecision,
       accumulationResolution,
       radius,
+      webgpuDensity,
+      distribution,
     }) => {
       const WORLD_WIDTH = 720
       const WORLD_HEIGHT = 380
@@ -150,8 +160,13 @@ try {
         const xHash = Math.imul(index ^ 0x9e3779b9, 1597334677) >>> 0
         const yHash = Math.imul(index ^ 0x85ebca6b, 3812015801) >>> 0
 
-        source[offset] = (xHash / 4294967296) * WORLD_WIDTH
-        source[offset + 1] = (yHash / 4294967296) * WORLD_HEIGHT
+        if (distribution === "hotspot") {
+          source[offset] = WORLD_WIDTH / 2
+          source[offset + 1] = WORLD_HEIGHT / 2
+        } else {
+          source[offset] = (xHash / 4294967296) * WORLD_WIDTH
+          source[offset + 1] = (yHash / 4294967296) * WORLD_HEIGHT
+        }
         source[offset + 2] = 1
       }
       const sourceGenerationMs = performance.now() - sourceStartedAt
@@ -178,6 +193,7 @@ try {
         maxIntensity: baseMaxIntensity,
         toneMapping: "adaptive",
         accumulationPrecision,
+        webgpuDensity,
         resolution: accumulationResolution,
       })
       const trustedStatistics = {
@@ -235,6 +251,7 @@ try {
       const uploadStatsBefore = {
         ...heatmap._intensity.webgpuUploadStats,
       }
+      const gatherStatsBefore = { ...heatmap.webgpuGatherStats }
 
       previousTimestamp = undefined
       for (let frame = 0; frame < frameCount; frame++) {
@@ -319,12 +336,14 @@ try {
         renderer.gl.finish()
       }
       const uploadStatsAfter = heatmap._intensity.webgpuUploadStats
+      const gatherStatsAfter = heatmap.webgpuGatherStats
 
       const result = {
         backend: renderer.type === 2 ? "webgpu" : "webgl",
         accumulationFormat: heatmap._format,
         accumulationResolution: heatmap.currentResolution,
         kernelRadius: heatmap._options.radius,
+        densityEngine: heatmap.densityEngine,
         pointCount: heatmap.pointCount,
         renderPointCount: heatmap.renderPointCount,
         sourceBytes: source.byteLength,
@@ -350,6 +369,16 @@ try {
             uploadStatsAfter.fallbackBytes - uploadStatsBefore.fallbackBytes,
           ringSlots: uploadStatsAfter.ringSlots,
         },
+        webgpuGatherStats: {
+          dispatches:
+            gatherStatsAfter.dispatches - gatherStatsBefore.dispatches,
+          fallbacks: gatherStatsAfter.fallbacks - gatherStatsBefore.fallbacks,
+          pointCount: gatherStatsAfter.pointCount,
+          pixelCount: gatherStatsAfter.pixelCount,
+          gridCellCount: gatherStatsAfter.gridCellCount,
+          cellSize: gatherStatsAfter.cellSize,
+          lastFallbackReason: gatherStatsAfter.lastFallbackReason,
+        },
       }
 
       scene.destroy({ children: true })
@@ -364,6 +393,8 @@ try {
       accumulationPrecision: precision,
       accumulationResolution: resolution,
       radius: kernelRadius,
+      webgpuDensity,
+      distribution,
     },
   )
 
@@ -389,8 +420,10 @@ try {
     dataMode,
     precision,
     motion,
-    distribution: "uniform-world",
+    distribution,
     accumulationFormat: report.accumulationFormat,
+    densityEngine: report.densityEngine,
+    requestedWebgpuDensity: webgpuDensity,
     requestedResolution: resolution,
     accumulationResolution: report.accumulationResolution,
     kernelRadiusPx: report.kernelRadius,
@@ -412,6 +445,7 @@ try {
     ingestionPerFrameMs: ingestion,
     ingestionAndUpdateMs: ingestionAndUpdate,
     webgpuUploadStats: report.webgpuUploadStats,
+    webgpuGatherStats: report.webgpuGatherStats,
     droppedFrames,
     droppedFrameRatio,
     nativeSmooth:

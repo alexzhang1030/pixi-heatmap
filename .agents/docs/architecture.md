@@ -1,29 +1,30 @@
 # Architecture
 
-Two layers, one code path for both GPU backends.
+Shared data and colorization contracts feed capability-specific density engines.
 
 ```
-data layer (optionally in a Worker)     GPU layer (main thread, Pixi v8)
-┌──────────────────┐                  ┌────────────────────────────────────┐
-│ PointStore /      │  dirty ranges  │ IntensityPass                       │
-│ PersistentGrid    │────────────────▶│  instanced quads                    │
-│ retained source or│  immutable      │  1,048,576/draw desktop, 512 iOS   │
-│ fixed CIC field   │  worker jobs    │  compact quadratic kernel in FS,    │
-│ GridAggregator    │────────────────▶│  blendMode 'add'                    │
-│  bounded dense or │                 │                                    │
-│  exact hash grid  │                 │  → RenderTexture r16/r32float       │
-│  weighted centroid│                 │  (adaptive resolution 0.25–1.0×)    │
-└──────────────────┘                  │                                    │
-                                      │  R = density                        │
-                                      │ DecayPass (optional multiply)       │
-                                      │ ColorizeMesh (one direct draw,       │
-                                      │  LUT 256×1, alpha threshold, uMax)  │
-                                      │ AdaptiveController (frame-time EMA) │
-                                      └────────────────────────────────────┘
+data layer (optional Worker)          GPU density engines (main thread)
+┌──────────────────┐                ┌──────────────────────────────────────┐
+│ PointStore /      │ dirty ranges  │ Pixi raster engine                   │
+│ PersistentGrid    │──────────────▶│  IntensityPass instanced quads       │
+│ retained source or│               │  WebGL + WebGPU baseline             │
+│ fixed CIC field   │               ├──────────────────────────────────────┤
+│ GridAggregator    │ snapshots     │ WebGPU density accelerator           │
+│  dense/hash/CIC   │──────────────▶│  atomic CIC screen grid              │
+│  or centroid      │               │  shared-memory tiled convolution     │
+└──────────────────┘                └──────────────────┬───────────────────┘
+                                                      │
+                                      RenderTexture r16/r32float
+                                                      │
+                                      DecayPass → ColorizeMesh
+                                      LUT 256×1 + AdaptiveController
 ```
 
 Boundary rationale:
 
+- **One public field contract feeds both density engines** — source coordinates, kernel shape, normalization, render-target formats, and colorization stay shared. `HeatmapLayer` owns engine selection and frame-level fallback. `src/intensity/webgpu/` owns WebGPU capability checks, buffer transfer, compute planning, pipelines, and resource lifetime.
+- **WebGPU compute serves costly direct fields** — `webgpuDensity: "auto"` compares point count, accumulation pixels, and kernel work. Compatible retained fields use one source chunk, float accumulation, zero decay, and zero CPU aggregation. The current tiled plan covers a 1.25–16 accumulation-pixel local radius. Explicit `"raster"` and `"gather"` policies give applications deterministic control.
+- **Tiled gather preserves a bounded work shape** — the bin dispatch reduces a workgroup that shares one base cell, uses a bounded workgroup hash for clustered cells, and sends the remaining Cloud-in-Cell contributions through Float32 global atomic compare/exchange. A second dispatch loads a 32×16 output tile plus a 16-pixel halo into 12 KiB of workgroup storage and evaluates the compact quadratic kernel. Packed `r16float` or `r32float` rows copy into the same Pixi RenderTexture consumed by `ColorizeMesh`.
 - **Data/GPU split at the buffer boundary** — the only thing crossing is typed-array ranges. That is what makes the Worker optional rather than architectural: the same pure aggregation module runs on either side.
 - **GL stays on the main thread; Workers only prepare data** — Safari's worker-WebGL support is unreliable (2D-only OffscreenCanvas in 16.4), and Pixi's WebWorkerAdapter can't save us there.
 - **Two GPU draws for a 150k-point desktop replacement** — one large instanced splat into a half-float RT, then one direct LUT mesh. The direct display mesh samples the accumulation RT in layer-local UVs and removes Pixi's filter input-capture draw. Constructed, cleared, and exhausted layers keep the display mesh non-renderable, so an empty frame adds zero draws.
@@ -35,10 +36,10 @@ Boundary rationale:
 - **Persistent aggregate storage owns extreme append fields** — `pointStorage: "aggregate"` validates and accumulates each batch into a fixed Cloud-in-Cell grid, then merges only its occupied nodes into a Float64 master. Retained CPU memory depends on fixed layer dimensions and cell size. `pointCount` tracks accepted representatives, `totalWeight` tracks their summed contribution, and `renderPointCount` tracks GPU splat nodes. Each weighted representative exactly encodes repeated unit points at the same coordinate. Replacement batches rebuild the grid; append batches produce additive node deltas. Resize uses a new layer because discarded source coordinates cannot be reprojected into different bounds.
 - **Worker coverage belongs to HeatmapLayer** — the bridge owns one immutable in-flight request. Each request captures its source range, generation, source identity, aggregation configuration, cell size, and bounds. The layer retains `desiredEnd` and `coveredEnd`, validates all three identities on completion and again at the frame-boundary apply step, and resubmits the uncovered tail after backpressure clears.
 - **Settled centroid streams converge to one field** — append batches splat immediately, then a bounded rebase policy reconciles the field after 500 ms of input idle, 32 append batches, a 5% tail of at least 1,024 points, or five seconds since the previous full result. The same source sequence and configuration settles to the same output across append batch boundaries while low-frequency streams avoid one full rebuild per point.
-- **Renderer-specific uploads preserve one point source** — stable append frames leave the master GPU instance buffer untouched. A later radius, resize, normalization, or replacement rebuild synchronizes the master once from `PointStore`. WebGL copies dirty ranges into stable Pixi CPU buffers. WebGPU copies those ranges directly into a four-slot mapped staging ring, submits one copy-only command buffer before the splat draw, and remaps each slot asynchronously. The final vertex buffers opt out of Pixi resource GC and remain explicitly owned by `IntensityPass`, so their GPU contents stay authoritative between rebuilds.
+- **Renderer-specific uploads preserve one point source** — stable append frames leave the master GPU instance buffer untouched. A later radius, resize, normalization, or replacement rebuild synchronizes the master once from `PointStore`. WebGL copies dirty ranges into stable Pixi CPU buffers. `src/intensity/webgpu/StagingUploader.ts` copies WebGPU ranges through a four-slot mapped staging ring, submits one copy-only command buffer before density rendering, and remaps each slot asynchronously. The final vertex buffers opt out of Pixi resource GC and remain explicitly owned by `IntensityPass`, so their GPU contents stay authoritative between rebuilds.
 - **WebGPU compatibility is checked at the private API boundary** — the target-format shim validates the PixiJS 8.19 renderer shape before patching it and raises a targeted compatibility error when the required internals change.
 - **Accumulation storage matches the consumed field** — the splat and decay passes store summed density in one red channel, and colorization samples that channel. The single-channel target uses 2 B/pixel for `r16float`, 4 B/pixel for `r32float`, and 1 B/pixel for `r8unorm`. The format contract follows the [WebGPU plain-color capability table](https://gpuweb.github.io/gpuweb/#plain-color-formats), the [WebGL2 float color-buffer extension](https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/), and [PixiJS texture formats](https://pixijs.download/dev/docs/rendering.TEXTURE_FORMATS.html).
-- **Accumulation precision is an explicit quality boundary** — `balanced` selects the existing half-float or normalized fallback. `high` selects `r32float` when WebGL exposes float blending plus linear float filtering, or when the WebGPU device exposes `float32-blendable` plus `float32-filterable`. The resolved format participates in snapshot identity and normalization.
+- **Accumulation precision is an explicit quality boundary** — `balanced` selects the existing half-float or normalized fallback. `high` selects `r32float` when WebGL exposes float blending plus linear float filtering, or when the WebGPU device exposes `float32-blendable` plus `float32-filterable`. Tiled gather accumulates in Float32 and packs once into the selected target format, so its normalization estimator follows mathematical Float32 density. The resolved format and density engine both participate in snapshot identity and normalization.
 - **Heuristic optimization coordinates existing policies** — `optimization: "auto"` supplies high precision, snapshot-aware normalization, and adaptive tone mapping, then selects a deterministic profile from bounded zoom span, active point count, and renderer instance capacity. The tone curve compares the rendered peak with the source-weight geometric mean and preserves zero, peak, and ordering through a bounded power exponent. Replacement datasets refresh the structural choice. Append streams retain one profile for their source lifetime. Explicit precision, normalization, tone mapping, aggregation, resolution, and Worker values remain authoritative. Transform activity extends a 200 ms hold before adaptive-resolution evidence resumes.
 - **Synchronous aggregation owns a bounded result pool** — results copy out of the shared aggregation scratch so same-frame jobs stay independent, then return to a four-buffer best-fit pool after staging. Repeated inline aggregation reaches a zero-allocation steady state.
 - **Worker aggregation compacts in place** — radius-following raw snapshots use the direct staging path, centroid jobs transfer one input-sized buffer, and continuous jobs reserve one double-capacity buffer for the grid/raw blend. Results report the effective raw, grid, or blend strategy plus compression statistics. Best-fit returned buffers share a 64 MiB retention cap, bounding high-water memory across changing dataset sizes.

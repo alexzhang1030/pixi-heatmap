@@ -12,7 +12,7 @@ import { SPLAT_GL_FRAGMENT, SPLAT_GL_VERTEX, SPLAT_WGSL } from "./shaders"
 import {
   WebgpuStagingUploader,
   type WebgpuUploadStats,
-} from "./WebgpuStagingUploader"
+} from "./webgpu/StagingUploader"
 
 import type { Renderer } from "pixi.js"
 
@@ -153,6 +153,17 @@ export class IntensityPass {
 
   get webgpuUploadStats(): WebgpuUploadStats {
     return this._webgpuUploader.stats
+  }
+
+  /** Returns the single master buffer eligible for backend acceleration. */
+  getPointBuffer(count: number): Buffer | null {
+    if (count <= 0 || this._chunks.length !== 1) return null
+
+    const chunk = this._chunks[0]!
+
+    if (chunk.mesh.geometry.instanceCount < count) return null
+
+    return chunk.buffer
   }
 
   /**
@@ -343,7 +354,7 @@ export class IntensityPass {
   private _createChunk(capacity: number, label: string): InstanceChunk {
     const buffer = new Buffer({
       data: new Float32Array(capacity * FLOATS_PER_INSTANCE),
-      usage: BufferUsage.VERTEX | BufferUsage.COPY_DST,
+      usage: BufferUsage.VERTEX | BufferUsage.COPY_DST | BufferUsage.STORAGE,
       shrinkToFit: true,
       label,
     })

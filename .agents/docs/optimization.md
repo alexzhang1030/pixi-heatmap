@@ -72,6 +72,28 @@ Configured `minZoom` and `maxZoom` also define the complete auto-normalization r
 
 An early 4 px fixture reached a 0.67 accumulation-texel local radius at maximum zoom. Fragment coverage disappeared at that radius, producing an empty high-zoom field and understating GPU work. The 8 px fixture keeps a 1.33 texel minimum local radius and visibly populated frames across the complete trace. All capacity claims use this corrected fixture.
 
+### WebGPU tiled direct density
+
+`webgpuDensity: "auto"` evaluates a cost model from source points, accumulation pixels, and kernel samples. The 720×380, 8 px direct fixture crosses at 329,460 points. Compatible fields then use `src/intensity/webgpu/DensityAccelerator.ts`; WebGL and the WebGPU raster policy continue through `IntensityPass`.
+
+The accelerator deposits every point across four adjacent accumulation-pixel centers with Cloud-in-Cell weights, then convolves 32×16 output tiles from a workgroup-shared halo. Bin workgroups reduce one shared base cell directly and use a bounded local hash for nearby cells, keeping global atomics stable for uniform and hotspot distributions. This converts the million-point zoom rebuild from one million blended quads into a bounded bin phase plus a screen-sized contiguous convolution. The plan validates storage sizes and dispatch dimensions against the active device before allocating resources.
+
+Fresh 240-frame measurements on the Apple M1 Pro and native 120 Hz display use the same million-point, 720×380, 8 px, `0.6×`–`6×` mixed trace:
+
+| Data | Backend / engine | Frame p95 | Dropped frames | Layer update p95 |
+| --- | --- | ---: | ---: | ---: |
+| static | WebGPU auto / tiled gather | 9.2 ms | 0.42% | 0.3 ms |
+| static | WebGPU raster | 16.7 ms | 16.32% | 0.5 ms |
+| static | WebGL raster | 17.0 ms | 18.83% | 0.3 ms |
+| trusted dynamic | WebGPU auto / tiled gather | 9.2 ms | 0.84% | 0.6 ms |
+| trusted dynamic | WebGPU raster | 16.7 ms | 20.50% | 0.7 ms |
+
+The static auto run dispatched 238 compute rebuilds with zero fallbacks. The trusted dynamic run dispatched all 240 rebuilds, retained all 240 mapped-ring uploads, and kept ingestion plus layer update at 0.7 ms p95. A 120-frame `r32float` trace also measured 8.9 ms p95 with zero dropped frames.
+
+A 60-frame million-point co-located hotspot trace measures 9.2 ms p95 with zero dropped frames through tiled gather. The matching WebGPU raster trace measures 92.1 ms p95. Workgroup-level base-cell reduction is the decisive hotspot path.
+
+`scripts/check-webgpu-gather.mjs` compares the tiled and raster fields through an actual `r32float` WebGPU target. Its 300,000-point non-saturated fixture covers 204,800 active pixels and measures `0.2308/255` mean channel difference with a maximum channel difference of `6/255`. The balanced `r16float` path intentionally accumulates the grid in Float32 and packs once, avoiding the repeated binary16 blend loss modeled by the raster engine.
+
 On an Apple M1 Pro with a 120 Hz display, 240-frame static traces measured:
 
 | Points | Backend | Frame p95 | Dropped frames |

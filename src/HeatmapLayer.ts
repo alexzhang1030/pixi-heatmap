@@ -22,6 +22,7 @@ import { createHeatmapWorker, WorkerAggregator } from "./data/worker/bridge"
 import { DecayPass } from "./decay"
 import { buildLutData, createGradientTexture, LUT_SIZE } from "./gradient"
 import { IntensityPass } from "./intensity/IntensityPass"
+import { WebgpuDensityAccelerator } from "./intensity/webgpu/DensityAccelerator"
 import {
   AUTO_INTERACTION_SETTLE_MS,
   selectAdaptiveToneMappingExponent,
@@ -46,9 +47,11 @@ import type {
   AutoMaxCalibrationResult,
   AutoMaxCalibrationSample,
 } from "./data/worker/protocol"
+import type { WebgpuGatherStats } from "./intensity/webgpu/TiledDensityPass"
 import type {
   HeatmapGradient,
   HeatmapAccumulationPrecision,
+  HeatmapDensityEngine,
   HeatmapLayerOptions,
   HeatmapOptimizationProfile,
   HeatmapOptimizationStrategy,
@@ -58,7 +61,6 @@ import type {
 } from "./types"
 
 type AccumulationFormat = "r32float" | "r16float" | "r8unorm"
-
 type ReleaseFn = () => void
 
 const DECAY_COMPACTION_INTERVAL = 60
@@ -180,6 +182,7 @@ export class HeatmapLayer extends Container {
   private readonly _store = new PointStore()
   private readonly _persistentGrid: PersistentGridAccumulator | null
   private readonly _intensity: IntensityPass
+  private readonly _webgpuDensity = new WebgpuDensityAccelerator()
   private readonly _colorize: ColorizeMesh
   /**
    * Single render-group for the frame's splat writes into the accumulation
@@ -217,6 +220,7 @@ export class HeatmapLayer extends Container {
   private _rtBack: RenderTexture | null = null
   private _lutTexture: Texture
   private _format: AccumulationFormat = "r16float"
+  private _densityEngine: HeatmapDensityEngine = "raster"
   private _optimizationStrategy: HeatmapOptimizationStrategy = "manual"
   private _toneMappingExponent = 1
   private _resolutionScale = 1
@@ -406,6 +410,7 @@ export class HeatmapLayer extends Container {
       resolution: this._options.resolution,
       worker: this._options.worker,
       pointStorage: this._options.pointStorage,
+      webgpuDensity: this._options.webgpuDensity,
     }
   }
 
@@ -452,6 +457,16 @@ export class HeatmapLayer extends Container {
   /** Current accumulation resolution scale (1 = full layer size). */
   get currentResolution(): number | null {
     return this._resolutionScale
+  }
+
+  /** Density-field implementation used by the latest complete frame. */
+  get densityEngine(): HeatmapDensityEngine {
+    return this._densityEngine
+  }
+
+  /** Dispatch and fallback counters for the optional WebGPU gather path. */
+  get webgpuGatherStats(): WebgpuGatherStats {
+    return this._webgpuDensity.stats
   }
 
   setPoints(points: HeatmapPoint[]): void {
@@ -1166,6 +1181,7 @@ export class HeatmapLayer extends Container {
       this._aggregator?.dispose()
       this._aggregator = null
       this._intensity.destroy()
+      this._webgpuDensity.destroy()
       this._frame.destroy({ children: false })
       this._decayPass?.destroy()
       this._decayPass = null
@@ -1357,6 +1373,8 @@ export class HeatmapLayer extends Container {
 
     if (!this._rt) {
       this._initTargets(renderer)
+    } else {
+      this._syncDensityEngine(renderer)
     }
 
     const decay = this._options.decay > 0
@@ -1404,12 +1422,7 @@ export class HeatmapLayer extends Container {
           this._fullSplatNeeded = false
           this._incrementalMin = -1
           this._incrementalMax = -1
-          this._setFrameChildren(true, false)
-          this._frameRenderOptions.target = this._rt!
-          this._frameRenderOptions.clear = true
-          this._intensity.upload(renderer)
-          renderer.render(this._frameRenderOptions)
-          this._rtDirty = false
+          this._renderFullField(renderer)
         }
       } else {
         if (this._masterSplatBuffersStale) {
@@ -1425,12 +1438,7 @@ export class HeatmapLayer extends Container {
         this._fullSplatNeeded = false
         this._incrementalMin = -1
         this._incrementalMax = -1
-        this._setFrameChildren(true, false)
-        this._frameRenderOptions.target = this._rt!
-        this._frameRenderOptions.clear = true
-        this._intensity.upload(renderer)
-        renderer.render(this._frameRenderOptions)
-        this._rtDirty = false
+        this._renderFullField(renderer)
       }
       // A full splat rewrites the whole field; anything staged below would
       // either double-count or draw into a stale target, so the frame ends
@@ -1515,6 +1523,42 @@ export class HeatmapLayer extends Container {
       this._decayFrame++
       this._compactDecayHistory()
     }
+  }
+
+  private _renderFullField(renderer: Renderer): void {
+    this._intensity.upload(renderer)
+
+    if (this._densityEngine === "gather") {
+      const gathered = this._webgpuDensity.render({
+        renderer,
+        target: this._rt!,
+        pointBuffer: this._intensity.getPointBuffer(this._store.count),
+        pointCount: this._store.count,
+        width: this._options.width,
+        height: this._options.height,
+        resolution: this._resolutionScale,
+        radius: this._intensity.radius,
+        weightScale: this._intensity.weightScale,
+        format: this._format as "r16float" | "r32float",
+      })
+
+      if (gathered) {
+        this._setFrameChildren(false, false)
+        this._rtDirty = false
+        this._fullSplatNeeded = false
+
+        return
+      }
+
+      this._setDensityEngine("raster")
+    }
+
+    this._setFrameChildren(true, false)
+    this._frameRenderOptions.target = this._rt!
+    this._frameRenderOptions.clear = true
+    renderer.render(this._frameRenderOptions)
+    this._rtDirty = false
+    this._fullSplatNeeded = false
   }
 
   /** Toggles the frame group's children; they are never re-parented. */
@@ -2294,6 +2338,7 @@ export class HeatmapLayer extends Container {
           this._options.height,
           this._resolutionScale,
           this._format,
+          this._densityEngine,
         ].join(":")
       : ""
     this._autoMaxTrajectoryKey = identity
@@ -2306,6 +2351,7 @@ export class HeatmapLayer extends Container {
           this._options.height,
           this._resolutionScale,
           this._format,
+          this._densityEngine,
         ].join(":")
       : ""
 
@@ -3023,7 +3069,7 @@ export class HeatmapLayer extends Container {
       radius,
       this._scratch,
       this._aggregationBounds,
-      this._format,
+      this._densityEngine === "gather" ? "r32float" : this._format,
       this._resolutionScale,
     )
   }
@@ -3143,6 +3189,43 @@ export class HeatmapLayer extends Container {
     ;(this._colorize.resources.uLut as TextureSource).update()
   }
 
+  private _selectDensityEngine(renderer: Renderer): HeatmapDensityEngine {
+    return this._webgpuDensity.select({
+      renderer,
+      requested: this._options.webgpuDensity,
+      format: this._format,
+      aggregation: this._options.aggregation,
+      decay: this._options.decay,
+      pointCount: this._store.count,
+      pointChunkSize: this._intensity.chunkSize,
+      width: this._options.width,
+      height: this._options.height,
+      resolution: this._resolutionScale,
+      radius: this._intensity.radius,
+      costRadius: this._options.radius,
+    })
+  }
+
+  private _setDensityEngine(engine: HeatmapDensityEngine): void {
+    if (engine === this._densityEngine) return
+
+    this._densityEngine = engine
+    const snapshotChanged = this._refreshAutoMaxSnapshotKey()
+
+    if (snapshotChanged && this._options.maxIntensity === "auto") {
+      this._updateAutoMax()
+    }
+  }
+
+  private _syncDensityEngine(renderer: Renderer): void {
+    const engine = this._selectDensityEngine(renderer)
+
+    if (engine === this._densityEngine) return
+
+    this._setDensityEngine(engine)
+    this._fullSplatNeeded = true
+  }
+
   private _initTargets(renderer: Renderer): void {
     const previousFormat = this._format
 
@@ -3150,6 +3233,7 @@ export class HeatmapLayer extends Container {
       renderer,
       this._options.accumulationPrecision,
     )
+    this._densityEngine = this._selectDensityEngine(renderer)
     this._rt = this._createTarget()
     this._targetResizePending = false
     this._rtDirty = true

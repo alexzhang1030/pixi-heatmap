@@ -99,6 +99,18 @@ The [WebGPU buffer-mapping explainer](https://gpuweb.github.io/gpuweb/explainer/
 
 The Pixi CPU arrays remain stable for resource identity and WebGL uploads. WebGPU treats the final GPU buffers as authoritative, disables their automatic resource GC, and destroys them through `IntensityPass`. `tests/webgpu-staging-uploader.test.ts` pins copy ranges, four-slot capacity, remapping, and bounded fallback. `scripts/profile-interactive-capacity.mjs` reports ring and fallback counts beside frame metrics.
 
+## WebGPU density compute needs a tiled screen grid
+
+The first compute prototype binned point indices into linked cells, then let every output pixel walk overlapping linked lists. A one-million-point mixed trace measured 33.4 ms median, 106 ms p95, and 71.5% dropped frames because neighboring invocations repeatedly followed random storage-buffer links.
+
+The retained path first checks whether one 256-point bin workgroup shares a base cell and reduces its four Cloud-in-Cell components through a shared-memory tree. Other workgroups use a 256-slot, eight-probe local hash before sending residual contributions to the padded Float32 atomic grid. This changes a million co-located points from a GPU stall into a 9.2 ms p95 mixed trace; the matching raster trace measures 92.1 ms.
+
+Each 16×16 gather workgroup computes a 32×16 output tile from a 64×48 shared-memory region, turning the convolution reads into contiguous workgroup loads. The fixed 16-pixel halo consumes 12 KiB and stays within the WebGPU minimum workgroup-storage limit. Radius and device-limit planning route unsupported frames through the Pixi raster engine.
+
+WGSL reserves identifiers including `target` and `active` in current browser compilers. Using them for a uniform member and a local flag made pipeline creation fail and left the copied field blank. The implementation uses `outputSize` and `hasContribution`, and scoped WebGPU validation errors disable the accelerator for the following frame.
+
+The compute grid sums in Float32 and writes `r16float` through one final `pack2x16float`. This preserves more density than repeated additive blending into an `r16float` render target. Snapshot identity includes the selected density engine, and auto normalization uses the mathematical Float32 estimator for tiled gather. `scripts/check-webgpu-gather.mjs` pins `r32float` spatial equivalence; the balanced-path smoke run pins a populated `r16float` result.
+
 ## Colorization exposes summed density
 
 The earlier mean mode divided `R = k² × value` by `G = value`, producing `1` at the center of every isolated point and adding denominator weight across the square quad. The public mode exposes summed density exclusively. The single-channel accumulation target carries `R = Σ(k² × value)`, and colorization reads R.

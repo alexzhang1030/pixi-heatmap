@@ -328,6 +328,9 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           <ApiEntry name="accumulationPrecision" type="'balanced' | 'high'" default-value="'balanced'">
             Auto optimization supplies high precision; capable devices use 32-bit float accumulation.
           </ApiEntry>
+          <ApiEntry name="webgpuDensity" type="'auto' | 'raster' | 'gather'" default-value="'auto'">
+            Select instanced raster accumulation or the tiled WebGPU compute gather. Auto compares point, accumulation-pixel, and kernel work for each supported direct field.
+          </ApiEntry>
           <ApiEntry name="resolution" type="number | 'adaptive'" default-value="'adaptive'">
             Accumulation buffer scale; <code class="font-mono text-[13px]">'adaptive'</code> lowers it under load to hold frame rate.
           </ApiEntry>
@@ -384,6 +387,9 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           </ApiEntry>
           <ApiEntry name="aggregateStorageBytes" type="number | null">
             Read fixed-grid CPU storage in aggregate mode; retained mode reports null.
+          </ApiEntry>
+          <ApiEntry name="densityEngine / webgpuGatherStats" type="string / WebgpuGatherStats">
+            Read the latest complete density engine and the WebGPU compute dispatch, fallback, grid, and capability diagnostics.
           </ApiEntry>
           <ApiEntry name="clear()" type="() => void">Remove all points.</ApiEntry>
           <ApiEntry name="moveTo(x, y) / moveBy(dx, dy)" type="(...values: number[]) => void">

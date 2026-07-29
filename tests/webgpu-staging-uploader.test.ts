@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import {
   WEBGPU_STAGING_RING_SIZE,
   WebgpuStagingUploader,
-} from "../src/intensity/WebgpuStagingUploader"
+} from "../src/intensity/webgpu/StagingUploader"
 
 class FakeGpuBuffer {
   readonly bytes: Uint8Array
