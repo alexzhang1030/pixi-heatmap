@@ -1,6 +1,6 @@
 import puppeteer from "puppeteer-core"
 
-import { CHROME } from "./lib/browser.mjs"
+import { CHROME, collectBrowserErrors } from "./lib/browser.mjs"
 
 const backend = process.argv[2] ?? "webgl"
 const target = Number.parseInt(process.argv[3] ?? "1000000", 10)
@@ -25,21 +25,10 @@ const browser = await puppeteer.launch({
   args: ["--enable-unsafe-webgpu", "--window-size=1280,1100"],
 })
 const page = await browser.newPage()
-const browserErrors = []
+const browserErrors = collectBrowserErrors(page)
 
 await page.setViewport({ width: 1280, height: 1100 })
 page.setDefaultTimeout(120_000)
-page.on("console", (message) => {
-  if (
-    message.type() === "error" &&
-    !message.text().includes("`--localstorage-file` was provided without")
-  ) {
-    browserErrors.push(`[console] ${message.text()}`)
-  }
-})
-page.on("pageerror", (error) => {
-  browserErrors.push(`[pageerror] ${error.message}`)
-})
 
 async function heatPixelCount(element) {
   const base64 = await element.screenshot({ encoding: "base64" })
@@ -60,12 +49,7 @@ async function heatPixelCount(element) {
     canvas.height = image.naturalHeight
     context.drawImage(image, 0, 0)
 
-    const pixels = context.getImageData(
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    ).data
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data
     let populated = 0
 
     for (let offset = 0; offset < pixels.length; offset += 4) {
@@ -179,9 +163,7 @@ try {
     )
   }
 
-  const canvas = await page.$(
-    '[data-testid="aggregate-capacity-card"] canvas',
-  )
+  const canvas = await page.$('[data-testid="aggregate-capacity-card"] canvas')
   const card = await page.$('[data-testid="aggregate-capacity-card"]')
 
   if (!canvas || !card) {

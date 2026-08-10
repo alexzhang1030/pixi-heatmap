@@ -3,6 +3,33 @@ import puppeteer from "puppeteer-core"
 export const CHROME =
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
+export function isIgnorableBrowserConsoleError(text) {
+  const normalized = text.toLowerCase()
+
+  return (
+    normalized.includes("experimentalwarning") &&
+    normalized.includes("--localstorage-file")
+  )
+}
+
+export function collectBrowserErrors(page) {
+  const errors = []
+
+  page.on("console", (message) => {
+    if (
+      message.type() === "error" &&
+      !isIgnorableBrowserConsoleError(message.text())
+    ) {
+      errors.push(`[console] ${message.text()}`)
+    }
+  })
+  page.on("pageerror", (error) => {
+    errors.push(`[pageerror] ${error.message}`)
+  })
+
+  return errors
+}
+
 /**
  * Launches Chrome, opens the docs page and waits until the Interaction demo's
  * debug hook is live. Retries with a reload —

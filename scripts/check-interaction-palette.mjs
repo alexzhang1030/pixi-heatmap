@@ -1,6 +1,6 @@
 import puppeteer from "puppeteer-core"
 
-import { CHROME } from "./lib/browser.mjs"
+import { CHROME, collectBrowserErrors } from "./lib/browser.mjs"
 
 const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#interaction"
 const screenshotPath = process.argv[2]
@@ -11,17 +11,9 @@ const browser = await puppeteer.launch({
   args: ["--window-size=1280,1000"],
 })
 const page = await browser.newPage()
-const browserErrors = []
+const browserErrors = collectBrowserErrors(page)
 
 await page.setViewport({ width: 1280, height: 1000 })
-page.on("console", (message) => {
-  if (message.type() === "error") {
-    browserErrors.push(`[console] ${message.text()}`)
-  }
-})
-page.on("pageerror", (error) => {
-  browserErrors.push(`[pageerror] ${error.message}`)
-})
 
 try {
   await page.goto(docsUrl, {
@@ -48,10 +40,14 @@ try {
       const defaultButton = [...control.querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Default",
       )
+      const preview = control.querySelector('div[aria-hidden="true"]')
+      const previewStyle = preview ? getComputedStyle(preview) : null
 
       return {
         colors,
         gradient: { ...globalThis.__hm.heatmap._options.gradient },
+        previewBackgroundRepeat: previewStyle?.backgroundRepeat ?? null,
+        previewBackgroundOrigin: previewStyle?.backgroundOrigin ?? null,
         defaultDisabled: defaultButton?.disabled ?? null,
         sameHeatmap:
           globalThis.__interactionPaletteHeatmap === globalThis.__hm.heatmap,
@@ -198,6 +194,16 @@ try {
 
   if (JSON.stringify(initial.colors) !== JSON.stringify(defaultPalette)) {
     throw new Error(`interaction palette did not start at default: ${report}`)
+  }
+  if (initial.previewBackgroundRepeat !== "no-repeat") {
+    throw new Error(
+      `interaction palette preview repeats its gradient: ${initial.previewBackgroundRepeat}`,
+    )
+  }
+  if (initial.previewBackgroundOrigin !== "border-box") {
+    throw new Error(
+      `interaction palette preview misses its border cap: ${initial.previewBackgroundOrigin}`,
+    )
   }
   if (
     Object.entries(expectedInitialGradient).some(

@@ -1,6 +1,6 @@
 import puppeteer from "puppeteer-core"
 
-import { CHROME } from "./lib/browser.mjs"
+import { CHROME, collectBrowserErrors } from "./lib/browser.mjs"
 
 const docsUrl = process.env.DOCS_URL ?? "http://127.0.0.1:3000/#interaction"
 const browser = await puppeteer.launch({
@@ -9,20 +9,12 @@ const browser = await puppeteer.launch({
   args: ["--window-size=1280,1000"],
 })
 const page = await browser.newPage()
-const browserErrors = []
+const browserErrors = collectBrowserErrors(page)
 const heldTileRequests = []
 let holdTileRequests = false
 let resolveFirstHeldTile
 
 await page.setViewport({ width: 1280, height: 1000 })
-page.on("console", (message) => {
-  if (message.type() === "error") {
-    browserErrors.push(`[console] ${message.text()}`)
-  }
-})
-page.on("pageerror", (error) => {
-  browserErrors.push(`[pageerror] ${error.message}`)
-})
 async function createTileBody(color) {
   return Buffer.from(
     await page.evaluate((fillStyle) => {

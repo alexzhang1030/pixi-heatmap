@@ -70,6 +70,7 @@ const UNORM8_HALF_STEP = 0.5 / 255
 const SYNC_RESULT_POOL_LIMIT = 4
 const SYNC_RESULT_MIN_POINTS = 1024
 const AUTO_MAX_SETTLE_MS = 150
+const AUTO_MAX_EXACT_ZOOM_POINT_LIMIT = 1_024
 const AGGREGATION_REBASE_IDLE_MS = 500
 const AGGREGATION_REBASE_TAIL_RATIO = 0.05
 const AGGREGATION_REBASE_MIN_TAIL_POINTS = 1_024
@@ -937,16 +938,45 @@ export class HeatmapLayer extends Container {
    * its growth rate reflects the dataset's spatial dimension. Bounded zoom
    * ranges seed up to nine exact samples spanning both configured endpoints.
    * Unbounded ranges seed quarter, half, current, double, and quadruple radii.
-   * Covered bounded radii use final log-log interpolation. Out-of-range and
-   * unbounded unseen radii use prediction followed by a debounced refined
-   * sample. Cached radii restore their exact domain immediately. The strongest
-   * splat and total positive weight form physical lower and upper bounds.
+   * Calibrated final sources with up to 1,024 splats follow the exact peak
+   * throughout a zoom gesture. Larger covered bounded sources use final log-log
+   * interpolation. Out-of-range and unbounded unseen radii use prediction
+   * followed by a debounced refined sample. Cached radii restore their exact
+   * domain immediately. The strongest splat and total positive weight form
+   * physical lower and upper bounds.
    */
   private _rescaleAutoMaxForRadius(): boolean {
     if (this._options.maxIntensity !== "auto") return false
 
     const radius = this._intensity.radius
     const snapshotKey = this._autoMaxSnapshotKey
+    const exactSource = this._getAutoMaxSource()
+    const configuredRange = this._configuredAutoMaxRadiusRange()
+
+    if (
+      configuredRange &&
+      radius >= configuredRange.min &&
+      radius <= configuredRange.max &&
+      exactSource?.final &&
+      exactSource.count > 0 &&
+      exactSource.count <= AUTO_MAX_EXACT_ZOOM_POINT_LIMIT &&
+      exactSource.snapshotKey === snapshotKey &&
+      this._autoMaxAnchorSnapshotKey === snapshotKey
+    ) {
+      this._applyMaxIntensity(
+        Math.max(
+          this._autoMaxFloor,
+          this._estimateMaxIntensity(
+            exactSource.data,
+            exactSource.count,
+            radius,
+          ),
+        ),
+      )
+
+      return true
+    }
+
     const sample = this._renderSnapshotFinal
       ? this._findAutoMaxSample(radius, snapshotKey)
       : null

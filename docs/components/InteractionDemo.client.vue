@@ -752,7 +752,7 @@ onBeforeUnmount(() => {
       </div>
       <div
         aria-hidden="true"
-        class="h-2 min-w-24 flex-1 rounded-full border border-black/10 bg-white dark:border-white/10 dark:bg-neutral-950"
+        class="h-2 min-w-24 flex-1 rounded-full border border-black/10 bg-white bg-origin-border bg-no-repeat dark:border-white/10 dark:bg-neutral-950"
         :style="{ backgroundImage: palettePreview }"
       />
       <button

@@ -1014,4 +1014,102 @@ describe("HeatmapLayer auto zoom (viewport tracking)", () => {
     layer.destroy()
     now.mockRestore()
   })
+
+  it("holds the previous domain until replacement calibration settles", () => {
+    const now = vi.spyOn(performance, "now")
+    const observations = []
+
+    for (const [initialWeight, replacementWeight] of [
+      [1, 10],
+      [10, 1],
+    ] as const) {
+      now.mockReturnValue(1_000)
+      const layer = new HeatmapLayer({
+        width: 100,
+        height: 100,
+        minZoom: 0.5,
+        maxZoom: 4,
+        maxIntensity: "auto",
+        aggregation: false,
+      })
+
+      layer.setRaw(new Float32Array([10.5, 10.5, initialWeight]))
+      layer.update(stubRenderer)
+      const beforeReplacement = layer.maxIntensity
+
+      now.mockReturnValue(1_010)
+      layer.setRaw(new Float32Array([10.5, 10.5, replacementWeight]))
+      layer.setZoom(2)
+      const afterZoom = layer.maxIntensity
+
+      layer.update(stubRenderer)
+      const afterReplacementFrame = layer.maxIntensity
+
+      now.mockReturnValue(1_161)
+      layer.update(stubRenderer)
+      const afterZoomSettlement = layer.maxIntensity
+
+      observations.push({
+        beforeReplacement,
+        afterZoom,
+        afterReplacementFrame,
+        afterZoomSettlement,
+      })
+      layer.destroy()
+    }
+
+    now.mockRestore()
+    expect(observations).toEqual([
+      {
+        beforeReplacement: 1,
+        afterZoom: 1,
+        afterReplacementFrame: 1,
+        afterZoomSettlement: 10,
+      },
+      {
+        beforeReplacement: 10,
+        afterZoom: 10,
+        afterReplacementFrame: 10,
+        afterZoomSettlement: 1,
+      },
+    ])
+  })
+
+  it("holds the previous domain until append calibration settles", () => {
+    const now = vi.spyOn(performance, "now")
+
+    now.mockReturnValue(1_000)
+    const layer = new HeatmapLayer({
+      width: 100,
+      height: 100,
+      minZoom: 0.5,
+      maxZoom: 4,
+      maxIntensity: "auto",
+      aggregation: false,
+    })
+
+    layer.setRaw(new Float32Array([10.5, 10.5, 1]))
+    layer.update(stubRenderer)
+
+    now.mockReturnValue(1_010)
+    layer.addPoint({ x: 10.5, y: 10.5, value: 9 })
+    layer.setZoom(2)
+    const afterZoom = layer.maxIntensity
+
+    layer.update(stubRenderer)
+    const afterAppendFrame = layer.maxIntensity
+
+    now.mockReturnValue(1_161)
+    layer.update(stubRenderer)
+    const afterZoomSettlement = layer.maxIntensity
+
+    layer.destroy()
+    now.mockRestore()
+    expect({ afterZoom, afterAppendFrame }).toEqual({
+      afterZoom: 1,
+      afterAppendFrame: 1,
+    })
+    expect(afterZoomSettlement).toBeGreaterThan(9.9)
+    expect(afterZoomSettlement).toBeLessThanOrEqual(10)
+  })
 })

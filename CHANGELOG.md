@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-08-10
+
+### Fixed
+
+- Bounded auto-intensity now evaluates calibrated sources with up to 1,024 splats directly during zoom and preserves the prior domain until replacement or append calibration settles, removing stale-floor jumps.
+- Browser regression probes now share a Node 26-aware console filter for the `localStorage` `ExperimentalWarning` while preserving application console errors and page errors.
+- The Interaction palette preview now uses a non-repeating border-box gradient, removing the wrapped red pixel at its left edge and filling its rounded right cap.
+
+### Security
+
+- Updated the test and documentation build graph to patched Nuxt, Undici, brace-expansion, Nanoid, and PostCSS releases.
+
 ## [0.4.0] - 2026-07-30
 
 ### Added

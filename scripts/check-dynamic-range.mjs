@@ -1,6 +1,6 @@
 import puppeteer from "puppeteer-core"
 
-import { CHROME } from "./lib/browser.mjs"
+import { CHROME, collectBrowserErrors } from "./lib/browser.mjs"
 
 const requestedBackend = process.argv[2] ?? "webgl"
 
@@ -14,20 +14,9 @@ const browser = await puppeteer.launch({
   args: ["--enable-unsafe-webgpu", "--window-size=1280,1000"],
 })
 const page = await browser.newPage()
-const browserErrors = []
+const browserErrors = collectBrowserErrors(page)
 
 await page.setViewport({ width: 1280, height: 1000 })
-page.on("console", (message) => {
-  if (
-    message.type() === "error" &&
-    !message.text().includes("`--localstorage-file` was provided without")
-  ) {
-    browserErrors.push(`[console] ${message.text()}`)
-  }
-})
-page.on("pageerror", (error) => {
-  browserErrors.push(`[pageerror] ${error.message}`)
-})
 
 try {
   await page.goto("http://127.0.0.1:3000/", {
