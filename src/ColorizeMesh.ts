@@ -1,4 +1,11 @@
-import { Mesh, MeshGeometry, Shader, Texture, UniformGroup } from "pixi.js"
+import {
+  Mesh,
+  MeshGeometry,
+  Shader,
+  Texture,
+  UniformGroup,
+} from "pixi.js"
+import type { TextureSource } from "pixi.js"
 
 const COLORIZE_GL_VERTEX = /* glsl */ `
 in vec2 aPosition;
@@ -186,20 +193,8 @@ export class ColorizeMesh {
     this.resize(options.width, options.height)
   }
 
-  get resources(): Shader["resources"] {
-    return this._shader.resources
-  }
-
-  get max(): number {
-    return this._uniforms.uniforms.uMax as number
-  }
-
   set max(value: number) {
     this._uniforms.uniforms.uMax = value
-  }
-
-  get toneMappingExponent(): number {
-    return this._uniforms.uniforms.uToneMappingExponent as number
   }
 
   set toneMappingExponent(value: number) {
@@ -220,9 +215,8 @@ export class ColorizeMesh {
     this._geometry.getBuffer("aPosition").update()
   }
 
-  setLut(texture: Texture): void {
-    this._shader.resources.uLut = texture.source
-    this._shader.resources.uLutSampler = texture.source.style
+  updateLut(): void {
+    ;(this._shader.resources.uLut as TextureSource).update()
   }
 
   setIntensity(texture: Texture): void {

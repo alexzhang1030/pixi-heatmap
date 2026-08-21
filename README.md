@@ -153,7 +153,6 @@ heatmap.rotateTo(0);
 | `aggregation` | `boolean` | `true` | Keep up to 12,000 active radius-following points as direct raw splats, blend gradually through 20,000 points, then use a continuous bilinear grid with sparse outlier support. |
 | `aggregationCellSize` | `number` | `radius / 4` | Bin size in px. |
 | `pointStorage` | `'retained' \| 'aggregate'` | `'retained'` | Retain every source record, or fold append batches into a fixed Cloud-in-Cell grid with bounded memory and fixed layer dimensions. |
-| `aggregationMode` | `'sum'` | `'sum'` | Combine overlapping point values by summation. |
 | `worker` | `boolean \| 'auto'` | `'auto'` | Offload aggregation to a Web Worker; falls back to inline. |
 | `decay` | `number` | `0` | Per-frame fade factor for streaming/trails (0 = off, no ping-pong RT allocated). |
 | `minOpacity` | `number` | `0` | Alpha floor for faint areas. |

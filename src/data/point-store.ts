@@ -1,6 +1,6 @@
 import type { HeatmapPoint, HeatmapTrustedRawOptions } from "../types"
 
-export const FLOATS_PER_POINT = 3
+const FLOATS_PER_POINT = 3
 
 function assertCoordinate(name: "x" | "y", value: number): void {
   if (!Number.isFinite(value)) {

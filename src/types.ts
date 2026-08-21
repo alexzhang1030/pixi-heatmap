@@ -9,8 +9,6 @@ export interface HeatmapPoint {
 
 export type HeatmapGradient = Record<number, string>
 
-export type HeatmapAggregationMode = "sum"
-
 export type HeatmapAccumulationPrecision = "balanced" | "high"
 
 export type HeatmapOptimizationMode = "manual" | "auto"
@@ -149,10 +147,6 @@ export interface HeatmapLayerOptions {
    */
   decay?: number
   /**
-   * Colors by accumulated weight. The only supported mode is 'sum'.
-   */
-  aggregationMode?: HeatmapAggregationMode
-  /**
    * Alpha floor written into the gradient LUT for any non-zero density, so
    * faint areas stay visible. 0 keeps the natural fade from transparent.
    * Default 0.
@@ -261,12 +255,6 @@ export function resolveOptions(
   }
   if (typeof resolution === "number") {
     assertPositiveFinite("resolution", resolution)
-  }
-  const aggregationMode = (options as { aggregationMode?: string })
-    .aggregationMode
-
-  if (aggregationMode !== undefined && aggregationMode !== "sum") {
-    throw new RangeError("aggregationMode currently supports only 'sum'")
   }
   assertUnitInterval("decay", decay)
   assertUnitInterval("minOpacity", minOpacity)

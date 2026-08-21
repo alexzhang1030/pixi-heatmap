@@ -180,116 +180,22 @@ export class PersistentGridAccumulator {
     source: Float32Array,
     count: number = Math.floor(source.length / FLOATS_PER_POINT),
   ): void {
-    assertCount(source, count)
-
-    let acceptedCount = 0
-    let batchWeight = 0
-
-    try {
-      for (let index = 0; index < count; index++) {
-        const offset = index * FLOATS_PER_POINT
-        const x = source[offset]!
-        const y = source[offset + 1]!
-        const weight = source[offset + 2]!
-
-        assertEncodedCoordinate("x", x)
-        assertEncodedCoordinate("y", y)
-        assertEncodedWeight(weight)
-        if (weight === 0 || !this._contains(x, y)) continue
-        acceptedCount++
-        batchWeight += weight
-        this._accumulateBatch(x, y, weight)
-      }
-      this._assertBatchTotals(acceptedCount, batchWeight)
-    } catch (error) {
-      this._discardBatch()
-
-      throw error
-    }
-    this._commitBatch(acceptedCount, batchWeight, false)
+    this._ingestRaw(source, count, false)
   }
 
   setRaw(
     source: Float32Array,
     count: number = Math.floor(source.length / FLOATS_PER_POINT),
   ): void {
-    assertCount(source, count)
-
-    let acceptedCount = 0
-    let batchWeight = 0
-
-    try {
-      for (let index = 0; index < count; index++) {
-        const offset = index * FLOATS_PER_POINT
-        const x = source[offset]!
-        const y = source[offset + 1]!
-        const weight = source[offset + 2]!
-
-        assertEncodedCoordinate("x", x)
-        assertEncodedCoordinate("y", y)
-        assertEncodedWeight(weight)
-        if (weight === 0 || !this._contains(x, y)) continue
-        acceptedCount++
-        batchWeight += weight
-        this._accumulateBatch(x, y, weight)
-      }
-      this._assertReplacementTotals(acceptedCount, batchWeight)
-    } catch (error) {
-      this._discardBatch()
-
-      throw error
-    }
-    this._commitBatch(acceptedCount, batchWeight, true)
+    this._ingestRaw(source, count, true)
   }
 
   addPoints(points: readonly HeatmapPoint[]): void {
-    let acceptedCount = 0
-    let batchWeight = 0
-
-    try {
-      for (const point of points) {
-        const weight = point.value ?? 1
-
-        assertCoordinate("x", point.x)
-        assertCoordinate("y", point.y)
-        assertWeight(weight)
-        if (weight === 0 || !this._contains(point.x, point.y)) continue
-        acceptedCount++
-        batchWeight += weight
-        this._accumulateBatch(point.x, point.y, weight)
-      }
-      this._assertBatchTotals(acceptedCount, batchWeight)
-    } catch (error) {
-      this._discardBatch()
-
-      throw error
-    }
-    this._commitBatch(acceptedCount, batchWeight, false)
+    this._ingestPoints(points, false)
   }
 
   setPoints(points: readonly HeatmapPoint[]): void {
-    let acceptedCount = 0
-    let batchWeight = 0
-
-    try {
-      for (const point of points) {
-        const weight = point.value ?? 1
-
-        assertCoordinate("x", point.x)
-        assertCoordinate("y", point.y)
-        assertWeight(weight)
-        if (weight === 0 || !this._contains(point.x, point.y)) continue
-        acceptedCount++
-        batchWeight += weight
-        this._accumulateBatch(point.x, point.y, weight)
-      }
-      this._assertReplacementTotals(acceptedCount, batchWeight)
-    } catch (error) {
-      this._discardBatch()
-
-      throw error
-    }
-    this._commitBatch(acceptedCount, batchWeight, true)
+    this._ingestPoints(points, true)
   }
 
   flushDelta(): PersistentGridDelta {
@@ -348,6 +254,70 @@ export class PersistentGridAccumulator {
     this._delta.count = 0
     this._delta.dirtyMin = -1
     this._delta.dirtyMax = -1
+  }
+
+  private _ingestRaw(
+    source: Float32Array,
+    count: number,
+    replace: boolean,
+  ): void {
+    assertCount(source, count)
+
+    let acceptedCount = 0
+    let batchWeight = 0
+
+    try {
+      for (let index = 0; index < count; index++) {
+        const offset = index * FLOATS_PER_POINT
+        const x = source[offset]!
+        const y = source[offset + 1]!
+        const weight = source[offset + 2]!
+
+        assertEncodedCoordinate("x", x)
+        assertEncodedCoordinate("y", y)
+        assertEncodedWeight(weight)
+        if (weight === 0 || !this._contains(x, y)) continue
+        acceptedCount++
+        batchWeight += weight
+        this._accumulateBatch(x, y, weight)
+      }
+      if (replace) this._assertReplacementTotals(acceptedCount, batchWeight)
+      else this._assertBatchTotals(acceptedCount, batchWeight)
+    } catch (error) {
+      this._discardBatch()
+
+      throw error
+    }
+    this._commitBatch(acceptedCount, batchWeight, replace)
+  }
+
+  private _ingestPoints(
+    points: readonly HeatmapPoint[],
+    replace: boolean,
+  ): void {
+    let acceptedCount = 0
+    let batchWeight = 0
+
+    try {
+      for (const point of points) {
+        const weight = point.value ?? 1
+
+        assertCoordinate("x", point.x)
+        assertCoordinate("y", point.y)
+        assertWeight(weight)
+        if (weight === 0 || !this._contains(point.x, point.y)) continue
+        acceptedCount++
+        batchWeight += weight
+        this._accumulateBatch(point.x, point.y, weight)
+      }
+      if (replace) this._assertReplacementTotals(acceptedCount, batchWeight)
+      else this._assertBatchTotals(acceptedCount, batchWeight)
+    } catch (error) {
+      this._discardBatch()
+
+      throw error
+    }
+    this._commitBatch(acceptedCount, batchWeight, replace)
   }
 
   private _contains(x: number, y: number): boolean {

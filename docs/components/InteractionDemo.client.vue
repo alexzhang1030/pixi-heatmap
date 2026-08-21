@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useElementSize, useMediaQuery, useTimeoutFn } from '@vueuse/core'
 import { useTemplateRef } from 'vue'
-import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
+import type { HeatmapLayer } from 'pixi-heatmap'
 import type { HeatmapPalette } from '~/utils/heatmap-palette'
 import {
   createHeatmapGradient,
@@ -482,7 +482,7 @@ async function rebuild() {
     // high-precision direct splats at fixed accumulation scale 1.
     const heatmapMinZoom = fitScale * CAMERA_MIN_SCALE_RATIO
     const heatmapMaxZoom = fitScale * CAMERA_MAX_SCALE_RATIO
-    const heatmap: HeatmapLayerLike = new HeatmapLayer({
+    const heatmap: HeatmapLayer = new HeatmapLayer({
       width: worldWidth,
       height: worldHeight,
       radius: 14,
@@ -502,7 +502,6 @@ async function rebuild() {
     camera.container.addChild(heatmap as never)
 
     const rotateMap = (delta: number) => camera.rotate(delta)
-    const Viewport = viewportModule?.Viewport
 
     // debug/e2e hook
     ;(window as unknown as { __hm?: unknown }).__hm = {
@@ -511,10 +510,7 @@ async function rebuild() {
       camera,
       viewport: camera.container,
       driver: activeDriver,
-      pixi,
-      Viewport,
       HeatmapLayer,
-      rotate: rotateMap,
       zoomBounds: {
         min: heatmapMinZoom,
         max: heatmapMaxZoom,

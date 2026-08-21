@@ -59,7 +59,7 @@ export function formatCapacityDuration(seconds: number): string {
   return `${seconds.toFixed(seconds >= 10 ? 0 : 1)}s`
 }
 
-export function percentile(values: readonly number[], ratio: number): number {
+function percentile(values: readonly number[], ratio: number): number {
   if (values.length === 0) return 0
 
   const sorted = values.toSorted((left, right) => left - right)

@@ -349,9 +349,6 @@ app.ticker.add(() => heatmap.update(app.renderer))`
           <ApiEntry name="decay" type="number" default-value="0">
             Per-frame heat decay; values above 0 fade old heat over time.
           </ApiEntry>
-          <ApiEntry name="aggregationMode" type="'sum'" default-value="'sum'">
-            Combine overlapping point values by summation.
-          </ApiEntry>
           <ApiEntry name="minOpacity" type="number" default-value="0">
             Opacity floor for faint areas, so sparse data stays visible.
           </ApiEntry>

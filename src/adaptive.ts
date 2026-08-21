@@ -57,10 +57,6 @@ export class AdaptiveResolution {
     return this._step
   }
 
-  get frameTimeEma(): number {
-    return this._ema
-  }
-
   /** Feeds one measured frame delta, returns the current scale. */
   update(frameMs: number): number {
     this._ema =

@@ -775,10 +775,6 @@ export class WebgpuGatherPass {
     }
   }
 
-  get disabledReason(): string | null {
-    return this._disabledReason
-  }
-
   plan(
     renderer: Renderer,
     input: WebgpuGatherPlanInput,
