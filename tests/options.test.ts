@@ -218,17 +218,6 @@ describe("HeatmapLayer option validation", () => {
     ).toThrow(/minZoom.*maxZoom/)
   })
 
-  it("rejects the unsupported mean aggregation mode", () => {
-    expect(
-      () =>
-        new HeatmapLayer({
-          width: 100,
-          height: 100,
-          aggregationMode: "mean" as never,
-        }),
-    ).toThrow(/aggregationMode.*sum/)
-  })
-
   it("rejects an unsupported accumulation precision", () => {
     expect(
       () =>

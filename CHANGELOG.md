@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- The package export now publishes `HeatmapLayer` and its option/profile types. Aggregation helpers, `PointStore`, gradient builders, `AdaptiveResolution`, and `ColorizeFilter` are no longer public.
+- Duplicate `accumulationScale` was removed; `currentResolution` is the resolution getter and always returns a number.
+
+### Removed
+
+- `aggregationMode` (sum was already the only field semantics).
+- `ColorizeFilter` (the layer displays through `ColorizeMesh`).
+- Retired `lab.html` playground and unwired debug/probe scripts.
+
 ## [0.4.1] - 2026-08-10
 
 ### Fixed

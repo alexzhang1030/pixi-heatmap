@@ -1,4 +1,6 @@
-import type { HeatmapLayerCtor } from '~/utils/heatmap-contract'
+import type { HeatmapLayer, HeatmapLayerOptions } from 'pixi-heatmap'
+
+type HeatmapLayerCtor = new (options: HeatmapLayerOptions) => HeatmapLayer
 
 /**
  * Dynamically loads pixi.js + pixi-heatmap (client-only, code-split out of

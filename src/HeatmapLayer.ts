@@ -1,20 +1,15 @@
 import { Container, Matrix, RenderTexture, Texture } from "pixi.js"
 
-import type {
-  DestroyOptions,
-  Renderer,
-  RenderOptions,
-  TextureSource,
-} from "pixi.js"
+import type { DestroyOptions, Renderer, RenderOptions } from "pixi.js"
 
 import { AdaptiveResolution } from "./adaptive"
 import { ColorizeMesh } from "./ColorizeMesh"
 import {
   accumulationWeightScale,
-  aggregatePoints,
-  aggregatePointsContinuous,
   createAggregationScratch,
+  createAggregationStats,
   estimateRenderedMaxIntensity,
+  runAggregateJob,
 } from "./data/aggregate"
 import { PersistentGridAccumulator } from "./data/persistent-grid"
 import { PointStore } from "./data/point-store"
@@ -450,13 +445,8 @@ export class HeatmapLayer extends Container {
     return this._zoom
   }
 
-  /** Resolution scale currently applied to the accumulation texture. */
-  get accumulationScale(): number {
-    return this._resolutionScale
-  }
-
   /** Current accumulation resolution scale (1 = full layer size). */
-  get currentResolution(): number | null {
+  get currentResolution(): number {
     return this._resolutionScale
   }
 
@@ -1328,7 +1318,7 @@ export class HeatmapLayer extends Container {
     this._setRawRenderSnapshot()
     this._clearAutoMaxSamples()
     this._autoMaxSourceComplete = false
-    this._syncAccumulationEncoding()
+    this._writeMaxIntensity(this._maxIntensity)
     this._updateAutoMaxThrottled()
 
     if (this._fullSplatNeeded) {
@@ -1368,7 +1358,7 @@ export class HeatmapLayer extends Container {
 
   private _stageDirectStoreChange(dirtyMin: number, dirtyMax: number): void {
     this._setRawRenderSnapshot()
-    this._syncAccumulationEncoding()
+    this._writeMaxIntensity(this._maxIntensity)
     const incrementalAppend = this._store.appendOnly && !this._fullSplatNeeded
 
     if (incrementalAppend) {
@@ -1600,7 +1590,7 @@ export class HeatmapLayer extends Container {
   private _aggregateDecayAppend(dirtyMin: number, dirtyMax: number): void {
     const count = dirtyMax - dirtyMin + 1
     const strategy = this._aggregationStrategy()
-    const stats = this._createAggregationStats(strategy, count)
+    const stats = createAggregationStats(strategy, count)
 
     this._ensureAggregationOutput(count, strategy)
 
@@ -1652,7 +1642,7 @@ export class HeatmapLayer extends Container {
 
     if (this._options.aggregation && count > 0) {
       const strategy = this._aggregationStrategy()
-      const stats = this._createAggregationStats(strategy, count)
+      const stats = createAggregationStats(strategy, count)
 
       this._ensureAggregationOutput(count)
       count = this._aggregatePoints(data, count, this._aggOut, strategy, stats)
@@ -1673,7 +1663,7 @@ export class HeatmapLayer extends Container {
       true,
     )
     this._replaceRenderSnapshotWeightRange(data, count, null)
-    this._syncAccumulationEncoding()
+    this._writeMaxIntensity(this._maxIntensity)
     if (this._options.aggregation && this._options.maxIntensity === "auto") {
       this._replaceAutoMaxSource(data, count)
     }
@@ -1864,7 +1854,7 @@ export class HeatmapLayer extends Container {
 
     this._aggregationNeedsResubmit = false
     this._ensureAggregationOutput(count, strategy)
-    const stats = this._createAggregationStats(strategy, count)
+    const stats = createAggregationStats(strategy, count)
 
     const outCount = this._aggregatePoints(
       this._store.data.subarray(jobStart * 3, end * 3),
@@ -2054,38 +2044,20 @@ export class HeatmapLayer extends Container {
     count: number,
     out: Float32Array,
     strategy: AggregationStrategy = this._aggregationStrategy(),
-    stats: AggregationStats = this._createAggregationStats(strategy, count),
+    stats: AggregationStats = createAggregationStats(strategy, count),
     minimumRawMix: number = this._continuousMinimumRawMix(),
   ): number {
-    if (strategy === "raw") {
-      out.set(data.subarray(0, count * 3))
-
-      return count
-    }
-    if (strategy === "continuous") {
-      return aggregatePointsContinuous(
-        data,
-        count,
-        this._options.aggregationCellSize,
-        out,
-        this._scratch,
-        this._aggregationBounds,
-        stats,
-        minimumRawMix,
-      )
-    }
-    const outCount = aggregatePoints(
+    return runAggregateJob(
       data,
       count,
       this._options.aggregationCellSize,
       out,
       this._scratch,
       this._aggregationBounds,
+      strategy,
+      stats,
+      minimumRawMix,
     )
-
-    stats.compressionRatio = count > 0 ? outCount / count : 0
-
-    return outCount
   }
 
   private _aggregationStrategy(): AggregationStrategy {
@@ -2109,22 +2081,6 @@ export class HeatmapLayer extends Container {
     const eased = progress * progress * (3 - 2 * progress)
 
     return 1 - eased
-  }
-
-  private _createAggregationStats(
-    strategy: AggregationStrategy,
-    inputCount: number,
-  ): AggregationStats {
-    return {
-      effectiveStrategy: strategy === "raw" ? "raw" : "centroid",
-      path: strategy === "raw" ? "raw" : "centroid",
-      inputCount,
-      activeCount: inputCount,
-      gridNodeCount: 0,
-      compressionRatio: strategy === "raw" ? 1 : 0,
-      rawMix: strategy === "raw" ? 1 : 0,
-      gridMix: strategy === "raw" ? 0 : 1,
-    }
   }
 
   private _releaseSyncResult(result: Float32Array): void {
@@ -2189,7 +2145,7 @@ export class HeatmapLayer extends Container {
         this._pendingSplats.push(result)
         this._setCompositeRenderSnapshot(result)
         this._appendRenderSnapshotWeightRange(result.data, result.count)
-        this._syncAccumulationEncoding()
+        this._writeMaxIntensity(this._maxIntensity)
         this._appendsSinceSync = true
         this._continuousResultIsRaw = false
         this._aggregationAppendBatches++
@@ -2220,7 +2176,7 @@ export class HeatmapLayer extends Container {
         result.count,
         result.calibration,
       )
-      this._syncAccumulationEncoding()
+      this._writeMaxIntensity(this._maxIntensity)
       this._intensity.write(
         result.data,
         result.count,
@@ -3192,10 +3148,6 @@ export class HeatmapLayer extends Container {
     if (scaleChanged) this._fullSplatNeeded = true
   }
 
-  private _syncAccumulationEncoding(): void {
-    this._writeMaxIntensity(this._maxIntensity)
-  }
-
   private _syncRadius(): boolean {
     const previousCellSize = this._options.aggregationCellSize
 
@@ -3216,7 +3168,7 @@ export class HeatmapLayer extends Container {
       this._options.minOpacity,
       this._lutData,
     )
-    ;(this._colorize.resources.uLut as TextureSource).update()
+    this._colorize.updateLut()
   }
 
   private _selectDensityEngine(renderer: Renderer): HeatmapDensityEngine {

@@ -43,7 +43,7 @@ PixiJS 8.19 depends on `@webgpu/types`, while TypeScript 6 and 7 also ship WebGP
 
 ## A direct colorize mesh removes the filter capture draw
 
-Pixi's filter system captures its input before running a custom filter, which adds a display draw. `HeatmapLayer` uses `ColorizeMesh`: a layer-sized quad samples the accumulation RT directly in local UVs, so transforms, clipping, tint, and alpha stay in the normal scene graph while the display costs one draw. The mesh starts non-renderable until the first accumulation target is bound, preventing its bootstrap `Texture.WHITE` from painting a false field before the first `update()`. `clear()` and exhausted decay history hide it again. The exported `ColorizeFilter` remains useful for external filter composition; its screen-clipped frame requires `calculateSpriteMatrix()` to map filter UVs back into the bound intensity texture.
+Pixi's filter system captures its input before running a custom filter, which adds a display draw. `HeatmapLayer` uses `ColorizeMesh`: a layer-sized quad samples the accumulation RT directly in local UVs, so transforms, clipping, tint, and alpha stay in the normal scene graph while the display costs one draw. The mesh starts non-renderable until the first accumulation target is bound, preventing its bootstrap `Texture.WHITE` from painting a false field before the first `update()`. `clear()` and exhausted decay history hide it again.
 
 `renderer.extract.canvas(stage)` renders the stage's bounds, so transform verification uses a same-task `app.render()` plus screen readback or screenshots. Headless half-float readback follows the caveat below.
 

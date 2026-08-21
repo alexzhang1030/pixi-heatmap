@@ -1,18 +1,14 @@
 <script setup lang="ts">
 import { useTemplateRef } from 'vue'
 
-import type { HeatmapLayerLike } from '~/utils/heatmap-contract'
+import type { HeatmapLayer } from 'pixi-heatmap'
 import { bindTickerVisibility } from '~/utils/ticker-visibility'
 
 const host = useTemplateRef<HTMLElement>('host')
 const failed = ref(false)
 const interacted = ref(false)
-const worker = ref(true)
 
 let cleanup: (() => void) | undefined
-let replaceHeatmap: (() => void) | undefined
-
-watch(worker, () => replaceHeatmap?.())
 
 onMounted(async () => {
   const el = host.value
@@ -32,32 +28,20 @@ onMounted(async () => {
     })
     el.appendChild(app.canvas)
 
-    let heatmap: HeatmapLayerLike
-
-    function mountHeatmap() {
-      const previous = heatmap
-      heatmap = new HeatmapLayer({
-        width: el.clientWidth,
-        height: el.clientHeight,
-        radius: 42,
-        decay: 0.008,
-        // fixed max so color maps to absolute heat: a dwell spot climbs the
-        // ramp blue → red over a couple of seconds instead of snapping red
-        maxIntensity: 5,
-        minOpacity: 0.15,
-        resolution: 'adaptive',
-        worker: worker.value,
-      })
-      app.stage.addChild(heatmap as never)
-      if (previous) {
-        app.stage.removeChild(previous as never)
-        previous.destroy()
-      }
-      ;(window as unknown as { __hero?: unknown }).__hero = { app, heatmap }
-    }
-
-    mountHeatmap()
-    replaceHeatmap = mountHeatmap
+    const heatmap: HeatmapLayer = new HeatmapLayer({
+      width: el.clientWidth,
+      height: el.clientHeight,
+      radius: 42,
+      decay: 0.008,
+      // fixed max so color maps to absolute heat: a dwell spot climbs the
+      // ramp blue → red over a couple of seconds instead of snapping red
+      maxIntensity: 5,
+      minOpacity: 0.15,
+      resolution: 'adaptive',
+      worker: false,
+    })
+    app.stage.addChild(heatmap as never)
+    ;(window as unknown as { __hero?: unknown }).__hero = { app, heatmap }
 
     // Moving the cursor leaves a faint fading trail; dwelling in one spot
     // keeps feeding a little heat every frame, so it slowly turns red.
@@ -123,7 +107,6 @@ onMounted(async () => {
       unbindTickerVisibility()
       app.ticker.stop()
       observer.disconnect()
-      replaceHeatmap = undefined
       el.removeEventListener('pointermove', onPointerMove)
       el.removeEventListener('pointerleave', onPointerLeave)
       delete (window as unknown as { __hero?: unknown }).__hero
@@ -162,13 +145,6 @@ onBeforeUnmount(() => {
       >
         move your mouse — linger and watch it turn red
       </span>
-      <label
-        v-if="!failed"
-        class="absolute right-3 top-3 z-10 flex cursor-pointer items-center gap-2 rounded-md border border-neutral-200 bg-white/85 px-2 py-1 text-xs font-medium text-neutral-600 shadow-sm backdrop-blur dark:border-neutral-700 dark:bg-neutral-950/85 dark:text-neutral-300"
-      >
-        <input v-model="worker" type="checkbox" class="size-3.5 accent-neutral-900 dark:accent-neutral-100">
-        Worker
-      </label>
     </div>
   </div>
 </template>

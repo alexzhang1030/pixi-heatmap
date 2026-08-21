@@ -43,6 +43,8 @@ export interface AggregationStats {
   gridMix: number
 }
 
+type AggregationJobStrategy = "centroid" | "continuous" | "raw"
+
 interface DenseLayout {
   minCellX: number
   minCellY: number
@@ -108,6 +110,64 @@ export function createAggregationScratch(tableSize = 4096): AggregationScratch {
     generation: 0,
     denseGeneration: 0,
   }
+}
+
+export function createAggregationStats(
+  strategy: AggregationJobStrategy,
+  inputCount: number,
+): AggregationStats {
+  return {
+    effectiveStrategy: strategy === "raw" ? "raw" : "centroid",
+    path: strategy === "raw" ? "raw" : "centroid",
+    inputCount,
+    activeCount: inputCount,
+    gridNodeCount: 0,
+    compressionRatio: strategy === "raw" ? 1 : 0,
+    rawMix: strategy === "raw" ? 1 : 0,
+    gridMix: strategy === "raw" ? 0 : 1,
+  }
+}
+
+export function runAggregateJob(
+  data: Float32Array,
+  count: number,
+  cellSize: number,
+  out: Float32Array,
+  scratch: AggregationScratch,
+  bounds: AggregationBounds | undefined,
+  strategy: AggregationJobStrategy,
+  stats: AggregationStats,
+  minimumRawMix = 0,
+): number {
+  if (strategy === "raw") {
+    out.set(data.subarray(0, count * 3))
+
+    return count
+  }
+  if (strategy === "continuous") {
+    return aggregatePointsContinuous(
+      data,
+      count,
+      cellSize,
+      out,
+      scratch,
+      bounds,
+      stats,
+      minimumRawMix,
+    )
+  }
+  const outCount = aggregatePoints(
+    data,
+    count,
+    cellSize,
+    out,
+    scratch,
+    bounds,
+  )
+
+  stats.compressionRatio = count > 0 ? outCount / count : 0
+
+  return outCount
 }
 
 function getDenseLayout(

@@ -2,7 +2,7 @@
 import { useRafFn, useTimeoutFn } from "@vueuse/core"
 import { useTemplateRef } from "vue"
 
-import type { HeatmapLayerLike } from "~/utils/heatmap-contract"
+import type { HeatmapLayer } from "pixi-heatmap"
 import {
   AGGREGATE_CAPACITY_BATCH_SIZE,
   AGGREGATE_CAPACITY_TARGETS,
@@ -234,7 +234,7 @@ async function rebuild() {
     scene.addChild(guide)
     app.stage.addChild(scene)
 
-    const heatmap: HeatmapLayerLike = new HeatmapLayer({
+    const heatmap: HeatmapLayer = new HeatmapLayer({
       width: CAPACITY_WORLD_WIDTH,
       height: CAPACITY_WORLD_HEIGHT,
       radius: CAPACITY_RADIUS,
