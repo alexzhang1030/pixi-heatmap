@@ -2,7 +2,7 @@
 
 <p>
   <img src="https://raw.githubusercontent.com/alexzhang1030/pixi-heatmap/main/docs/public/logo.png" alt="pixi-heatmap logo" width="72" height="72" align="left" />
-  Blended GPU heatmaps for <strong>PixiJS v8</strong> — smooth KDE-style density fields, a validated <strong>500k-point desktop direct path</strong>, and one code path for <strong>WebGL and WebGPU</strong>.
+  Blended GPU heatmaps for <strong>PixiJS v8</strong>. Use one <code>HeatmapLayer</code> API for <strong>WebGL and WebGPU</strong>, from static point clouds to live streams.
 </p>
 
 <br clear="left" />
@@ -11,13 +11,25 @@
 npm i pixi-heatmap pixi.js
 ```
 
-## Why
+[Documentation and demos](https://pixi-heatmap.alexzx.com/) · [Changelog](./CHANGELOG.md)
 
-- **Two render passes.** Points are splatted as instanced quads with additive blending into a single-channel half-float accumulation texture (R = density), then a direct mesh colorizes it through a 256×1 gradient LUT. Static data splats exactly once; unchanged frames cost ~0 ms.
+## At a glance
+
+- **Same API on both renderers.** Point weights, the color ramp, tone mapping, and layer transforms have the same meaning. Rendering paths and texture precision can differ.
+- **Three ways to feed data.** Use `setPoints()` for snapshots, `addPoints()` for streams, or aggregate storage when you need bounded memory.
+- **Pixi-native rendering.** Add the layer to your scene and render it like another Pixi object. Start with `optimization: 'auto'` and override only the controls you need.
+
+<details>
+<summary>Rendering internals</summary>
+
+
+- **Two render passes.** Points are splatted as instanced quads with additive blending into a single-channel half-float accumulation texture (R = density), then a direct mesh colorizes it through a 256×1 gradient LUT. With decay off, unchanged data does not need to be splatted again.
 - **Fill-rate frugal.** A compact quadratic kernel discards fragments outside its circular support. Adaptive-resolution accumulation scales from 1.0× to 0.25× with bilinear upscale, driven by a frame-time EMA feedback loop with hysteresis.
 - **CPU-frugal.** Reused typed-array stores, scratch tables, and capped transferable worker buffers keep bulk data allocation-light; staging-only append uploads and grid aggregation cut upload volume and dense instance counts.
-- **Dual backend by design.** Every shader ships as GLSL ES 3.00 + WGSL. The balanced path uses `r16float` accumulation ([renderable in WebGL2](https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/) and [renderable + blendable in core WebGPU](https://gpuweb.github.io/gpuweb/#plain-color-formats)) with an `r8unorm` fallback. High precision uses `r32float` when WebGL exposes float blending and linear float filtering or the WebGPU device enables `float32-blendable` and `float32-filterable`. [PixiJS 8 supports all three single-channel formats](https://pixijs.download/dev/docs/rendering.TEXTURE_FORMATS.html).
+- **Dual backend by design.** The raster and colorization passes have GLSL and WGSL implementations. Tiled compute gather is a separate WebGPU-only path. The balanced path uses `r16float` accumulation ([renderable in WebGL2](https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/) and [renderable + blendable in core WebGPU](https://gpuweb.github.io/gpuweb/#plain-color-formats)) with an `r8unorm` fallback. High precision uses `r32float` when WebGL exposes float blending and linear float filtering or the WebGPU device enables `float32-blendable` and `float32-filterable`. [PixiJS 8 supports all three single-channel formats](https://pixijs.download/dev/docs/rendering.TEXTURE_FORMATS.html).
 - **Battle-tested techniques.** The pipeline follows the mapbox-gl / deck.gl heatmap implementations; instance buffers grow geometrically to 1,048,576 points per desktop draw while iOS uses a 512-instance driver-safe ceiling.
+
+</details>
 
 ## Quick start
 
@@ -26,27 +38,30 @@ import { Application } from 'pixi.js';
 import { HeatmapLayer } from 'pixi-heatmap';
 
 const app = new Application();
-await app.init({ background: '#0b0e14', resizeTo: window });
+await app.init({ width: 640, height: 400, background: '#0b0e14' });
 document.body.appendChild(app.canvas);
 
 const heatmap = new HeatmapLayer({
   width: app.screen.width,
   height: app.screen.height,
   radius: 40,
-  minZoom: 0.5,
-  maxZoom: 16,
   optimization: 'auto',
 });
 
 heatmap.setPoints([
   { x: 120, y: 80, value: 1 },
   { x: 300, y: 200, value: 0.6 },
-  // ... up to 500k+ points
 ]);
 
 app.stage.addChild(heatmap);
-app.ticker.add(() => heatmap.update(app.renderer)); // dirty-gated: cheap when nothing changed
+heatmap.attach(app.renderer);
 ```
+
+Set `preference: 'webgpu'` in `app.init()` to prefer WebGPU. The layer setup does not change; inspect `app.renderer.name` if you need to know which backend actually initialized. Call `heatmap.resize(width, height)` when resizing a retained layer, or recreate an aggregate layer at the new size.
+
+Use either `heatmap.attach(app.renderer)` **or** a ticker callback that calls `update(renderer)`, not both. Call `heatmap.destroy()` when you remove it for good.
+
+### Data and camera examples
 
 Dynamic data (cursor trails, live streams):
 
@@ -180,9 +195,24 @@ High precision doubles accumulation-texture memory relative to `r16float`; WebGP
 
 TypeScript 5 checks the published declarations directly. With TypeScript 6 or 7, enable `"skipLibCheck": true`; PixiJS 8.19 still installs `@webgpu/types` while those TypeScript releases also provide WebGPU globals in `lib.dom`.
 
-## PixiJS WebGPU compatibility
+## Backends and compatibility
+
+| Renderer | Density paths | Precision |
+| --- | --- | --- |
+| WebGL | Instanced raster | Float accumulation when supported; normalized fallback otherwise |
+| WebGPU | Instanced raster, plus tiled compute gather for eligible fields | Float accumulation; high precision depends on device features |
+
+Use `densityEngine` to inspect the path that produced the latest complete field. The same public API applies to both renderers; precision and performance need not be identical.
 
 PixiJS 8.20 and later in the v8 series use PixiJS’s native WebGPU target-format support. Older PixiJS versions use a compatibility shim validated with 8.19; it reports a clear error if the legacy renderer shape is unsupported.
+
+## Upgrading from 0.4.x
+
+- Import `HeatmapLayer` and its public types from `pixi-heatmap`. Previously exported aggregation helpers, point-store and gradient builders, `AdaptiveResolution`, and `ColorizeFilter` are no longer public.
+- Read `heatmap.currentResolution` instead of `heatmap.accumulationScale`.
+- Remove `aggregationMode` from options; overlapping points always contribute to summed density.
+
+See the [0.5.0 changelog](./CHANGELOG.md#050---2026-12-06) for details.
 
 ## Performance
 
@@ -196,7 +226,7 @@ At 1920×1080, one `r16float` RT uses about 3.96 MiB at 1.0×, 0.99 MiB at 0.5×
 
 ## Docs
 
-The `docs/` workspace is a Nuxt 4.5 SSR site centered on the live Interaction drivers, focused Manual and pixi-viewport source examples, the Aggregate capacity benchmark, and the public API:
+The `docs/` workspace is a Nuxt 4 SSR site centered on the live Interaction drivers, focused Manual and pixi-viewport source examples, the Aggregate capacity benchmark, and the public API:
 
 ```
 pnpm install
@@ -216,7 +246,7 @@ pnpm docs:check-page-focus         # focused navigation and fully visible intera
 pnpm docs:check-interaction-drivers # Manual and pixi-viewport camera contracts
 pnpm docs:check-viewport-zoom-flicker # 150k pixi-viewport fast round-trip continuity
 pnpm docs:check-interaction-palette   # default, editable, random, and responsive palette controls
-pnpm docs:check-dynamic-range         # dominant hotspot keeps weak data visible on both backends
+pnpm docs:check-dynamic-range         # verifies tone modes and pixel bounds on both backends
 pnpm docs:profile-interactive-capacity webgl 1000000 mixed 240 static balanced 1 8
 pnpm docs:profile-aggregate-interaction webgl 100000000 240 1000000 2
 pnpm docs:check-aggregate-interaction # actual aggregate records and mixed camera contract
