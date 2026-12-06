@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-06
+
 ### Changed
 
 - The package export now publishes `HeatmapLayer` and its option/profile types. Aggregation helpers, `PointStore`, gradient builders, `AdaptiveResolution`, and `ColorizeFilter` are no longer public.
@@ -14,6 +16,18 @@ All notable changes to this project are documented here.
 - `aggregationMode` (sum was already the only field semantics).
 - `ColorizeFilter` (the layer displays through `ColorizeMesh`).
 - Retired `lab.html` playground and unwired debug/probe scripts.
+
+### Fixed
+
+- Use PixiJS’s native WebGPU pipeline format handling from 8.20 onward; retain the existing compatibility shim for older PixiJS versions.
+
+### Security
+
+- Update the docs and test toolchain and pin patched transitive dependencies without relaxing the dependency audit.
+
+### Tests
+
+- Check transparency, the hotspot endpoint, and weak-point visibility in both tone modes independently on WebGL and WebGPU.
 
 ## [0.4.1] - 2026-08-10
 
