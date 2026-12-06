@@ -133,7 +133,7 @@ The rendered `r16float` peak can sit below the mathematical kernel sum once repe
 
 A field with one weight-`16,384` hotspot and 63 separated weight-`1` points maps every weak center below the first visible LUT sample under linear peak normalization. The WebGL baseline showed `0/63` visible weak points while the hotspot remained fully visible.
 
-`optimization: "auto"` supplies adaptive tone mapping. It uses the geometric mean of positive source weights as the reference, starts compression smoothly at a 16× peak ratio, and applies a bounded power exponent in the colorize pass. The same fixture shows `63/63` weak points on WebGL and WebGPU with center alpha `14`; the hotspot keeps alpha `255`. One tiny noise weight among otherwise uniform data leaves the exponent at `1`. `scripts/check-dynamic-range.mjs` pins the visibility and hotspot budgets on both backends.
+`optimization: "auto"` supplies adaptive tone mapping. It uses the geometric mean of positive source weights as the reference, starts compression smoothly at a 16× peak ratio, and applies a bounded power exponent in the colorize pass. The same fixture shows `63/63` weak points on WebGL and WebGPU with center alpha `14`; the hotspot keeps alpha `255`. One tiny noise weight among otherwise uniform data leaves the exponent at `1`. `pnpm docs:check-dynamic-range` checks each renderer separately: transparent background, a saturated red hotspot, and weak-point visibility in both linear and adaptive modes. The bounds allow ordinary precision differences without treating one backend as the oracle for another.
 
 ## Zoom-stream auto max needs a stable refined-estimate anchor
 
