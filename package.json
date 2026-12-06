@@ -72,10 +72,10 @@
     "oxfmt": "^0.1.0",
     "oxlint": "^1.0.0",
     "pixi.js": "^8.0.0",
-    "puppeteer-core": "^25.3.0",
+    "puppeteer-core": "^26.0.0",
     "tsdown": "^0.21.0",
     "typescript": "^7.0.0",
-    "vitest": "^3.0.0"
+    "vitest": "^5.1.2"
   },
   "publishConfig": {
     "access": "public"
