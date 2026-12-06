@@ -12,12 +12,12 @@
   "dependencies": {
     "@shikijs/twoslash": "^4.3.1",
     "@vueuse/core": "^14.3.0",
-    "nuxt": "^4.5.1",
+    "nuxt": "^4.7.1",
     "pixi-heatmap": "workspace:*",
     "pixi-viewport": "6.0.3",
     "pixi.js": "^8.0.0",
     "shiki": "^4.3.1",
-    "vue": "^3.5.13",
+    "vue": "^3.5.46",
     "vue-router": "^4.5.0"
   },
   "devDependencies": {

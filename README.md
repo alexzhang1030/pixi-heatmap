@@ -182,7 +182,7 @@ TypeScript 5 checks the published declarations directly. With TypeScript 6 or 7,
 
 ## PixiJS WebGPU compatibility
 
-The WebGPU target-format integration is validated with PixiJS 8.19. Runtime startup checks the private renderer shape used by the compatibility shim and reports a clear error when that shape changes.
+PixiJS 8.20 and later in the v8 series use PixiJS’s native WebGPU target-format support. Older PixiJS versions use a compatibility shim validated with 8.19; it reports a clear error if the legacy renderer shape is unsupported.
 
 ## Performance
 

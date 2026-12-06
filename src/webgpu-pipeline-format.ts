@@ -1,7 +1,7 @@
-import type { Renderer } from "pixi.js"
+import { type Renderer, VERSION } from "pixi.js"
 
 /**
- * pixi 8.x WebGPU hardcodes every render pipeline's color target format to
+ * Before PixiJS 8.20, WebGPU hardcodes every render pipeline's color target format to
  * `bgra8unorm` (`GpuStateSystem.getColorTargets`) and never includes the
  * active render target's format in the pipeline cache key. Rendering into
  * any other format — such as this package's `r16float` intensity target —
@@ -59,10 +59,18 @@ interface WebgpuRendererLike {
   renderTarget?: { adaptor?: AdaptorLike }
 }
 
-export function ensureWebgpuPipelineFormats(renderer: Renderer): void {
+export function ensureWebgpuPipelineFormats(
+  renderer: Renderer,
+  pixiVersion = VERSION,
+): void {
   const webgpu = renderer as unknown as WebgpuRendererLike
 
   if (webgpu.name !== "webgpu") return
+
+  // PixiJS 8.20 added native format-aware pipelines. Use the public version
+  // instead of inspecting the active cache, which can be null between passes.
+  const minor = /^8\.(\d+)\./.exec(pixiVersion)?.[1]
+  if (minor !== undefined && Number(minor) >= 20) return
 
   const pipeline = webgpu.pipeline
   const state = webgpu.state
